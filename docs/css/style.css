@@ -883,3 +883,6 @@ select.profile-input:focus, .profile-input select:focus { border-color: var(--ma
 .ric-rules-list li::marker{color:var(--magenta);font-weight:700}
 .ric-approve{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:0;padding:12px 24px;background:#fff7ed;border-top:1px solid var(--border);font-size:13px;font-weight:600;color:#92400e}
 .ric-approve-btns{display:flex;gap:8px}
+.ric-speed{display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:var(--grey)}
+.ric-dot{width:10px;height:10px;border-radius:50%;background:#fff;border:2px solid #c8c8d8;flex:none}
+.ric-dot-on{background:var(--green);border-color:var(--green);box-shadow:0 0 0 3px var(--green-bg)}

@@ -39,8 +39,14 @@ Deno.serve(async (req) => {
   const testo = last?.testo || r.titolo;
   const chi = r.autore_nome || r.autore_email;
 
+  // link firmato (HMAC) per approvare dal telefono senza login: vale solo per questa
+  // conversazione e scade dopo 7 giorni. La pagina chiede comunque un clic di conferma.
+  const exp = Math.floor(Date.now() / 1000) + 7 * 86400;
+  const hkey = await crypto.subtle.importKey('raw', new TextEncoder().encode(Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const tok = async (a: number) => [...new Uint8Array(await crypto.subtle.sign('HMAC', hkey, new TextEncoder().encode(`${r.id}.${a}.${exp}`)))].map(b => b.toString(16).padStart(2, '0')).join('');
+  const t1 = await tok(1), t0 = await tok(0);
   const base = 'https://monitoring.in3pida.it/approva.html';
-  const link = (a: number) => `${base}?id=${r.id}&a=${a}`;
+  const link = (a: number) => `${base}?id=${r.id}&a=${a}&e=${exp}&k=${a ? t1 : t0}`;
   const html = `
   <div style="font-family:Arial,sans-serif;max-width:560px;color:#181834">
     <p style="font-size:12px;color:#d82d6b;font-weight:bold;letter-spacing:.08em;text-transform:uppercase;margin:0 0 6px">in3pida AI</p>
@@ -51,7 +57,7 @@ Deno.serve(async (req) => {
       &nbsp;
       <a href="${link(0)}" style="background:#fff;color:#4a4a6a;text-decoration:none;font-weight:bold;padding:11px 24px;border-radius:6px;border:1px solid #c8c8d8;display:inline-block">Rifiuta</a>
     </p>
-    <p style="font-size:12px;color:#7a7a96">Conversazione #${r.id}. Per approvare serve essere entrati nel monitoring come Admin.</p>
+    <p style="font-size:12px;color:#7a7a96">Conversazione #${r.id}. Il link vale solo per questa richiesta e scade dopo 7 giorni.</p>
   </div>`;
 
   // invio dalla casella info@in3pida.com (Gmail, porta 465 SSL). Credenziali solo nei segreti della funzione.

@@ -41,6 +41,36 @@
   function show(t, p) { title.innerHTML = t; text.textContent = p; go.hidden = true; }
   if (!id) { show('Link non valido', 'Controlla di aver aperto il link completo dall\'email.'); return; }
 
+  // Link firmato dall'email: si approva senza login, con un clic di conferma
+  var k = q.get('k'), e = q.get('e');
+  if (k && e) {
+    title.textContent = a ? 'Approvare la richiesta?' : 'Rifiutare la richiesta?';
+    text.textContent = 'Conversazione #' + id + '.';
+    go.textContent = a ? 'Sì, approva' : 'Sì, rifiuta';
+    if (!a) go.className = 'no';
+    go.hidden = false;
+    go.onclick = async function () {
+      go.disabled = true; go.textContent = 'Un momento…';
+      try {
+        var res = await fetch('https://yyauvoqjdzrbmebeafit.supabase.co/functions/v1/richieste-approva', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: id, a: a ? 1 : 0, e: Number(e), k: k })
+        });
+        var d = await res.json();
+        var M = {
+          approvata: ['<div class="ok">✓</div>Richiesta approvata', 'Il lavoro parte a breve. Puoi chiudere questa pagina.'],
+          rifiutata: ['Richiesta rifiutata', 'La conversazione è stata chiusa. Puoi chiudere questa pagina.'],
+          gia_approvata: ['Già approvata', 'Questa richiesta era già stata approvata.'],
+          gia_rifiutata: ['Già rifiutata', 'Questa richiesta è chiusa.'],
+          scaduto: ['Link scaduto', 'Il link valeva 7 giorni.'],
+          non_trovata: ['Richiesta non trovata', 'Forse è stata cancellata.']
+        }[d.esito] || ['Link non valido', 'Controlla di aver aperto il link completo dall\'email.'];
+        show(M[0], M[1]);
+      } catch (err) { go.disabled = false; go.textContent = 'Riprova'; text.textContent = 'Connessione non riuscita. Riprova.'; }
+    };
+    return;
+  }
+
   var sess = (await SB.auth.getSession()).data.session;
   if (!sess) { var r = await SB.auth.refreshSession().catch(function () { return { data: {} }; }); sess = r.data && r.data.session; }
   if (!sess) {

@@ -1616,6 +1616,21 @@ let _ricTab = 'attive';
 // mentre la pagina Richieste è aperta controlla ogni 15 secondi se c'è un messaggio nuovo
 // (query leggera sull'ultimo id; ricarica tutto solo se è cambiato)
 let _ricLastMsg = null;
+// semaforo: verde = risposta immediata, bianco = risposta entro un'ora (nessuna spiegazione a chi scrive)
+let _ricLive = false;
+function _ricSpeedHtml() {
+    return _ricLive ? '<span class="ric-dot ric-dot-on"></span>in3pida AI risponde subito'
+                    : '<span class="ric-dot"></span>in3pida AI risponde entro un\'ora';
+}
+async function _ricCheckLive() {
+    try {
+        const r = await fetch('https://yyauvoqjdzrbmebeafit.supabase.co/storage/v1/object/public/presenza/stato.json?t=' + Date.now(), { cache: 'no-store' });
+        const d = await r.json();
+        _ricLive = !!d.ts && (Date.now() - new Date(d.ts).getTime()) < 3 * 60000;
+    } catch (e) { _ricLive = false; }
+    const el = document.getElementById('ric-speed'); if (el) el.innerHTML = _ricSpeedHtml();
+}
+setInterval(() => { if (currentView === 'richieste' && !document.hidden) _ricCheckLive(); }, 30000);
 setInterval(async () => {
     if (currentView !== 'richieste' || document.hidden) return;
     const { data } = await _SB.from('mon_richieste_msg').select('id').order('id', { ascending: false }).limit(1);
@@ -1643,6 +1658,7 @@ async function updateRichiesteBadge() {
 
 async function loadRichieste(silent = false) {
     if (!canUseAI()) return;
+    if (!silent) _ricCheckLive();
     currentView = 'richieste'; showView('richieste'); setActiveNav('nav-richieste');
     setBreadcrumb([{ label: 'in3pida AI', active: true }]);
     setHero('in3pida AI', 'Richieste modifiche al plugin');
@@ -1694,7 +1710,7 @@ function renderRichieste(all, msgs) {
                 <div class="ric-new-body">
                     <label for="ric-new-text" class="ric-help">Scrivi cosa va cambiato nel plugin e per quale hotel. Più dettagli dai, meno domande ti arrivano.</label>
                     <textarea id="ric-new-text" rows="4" placeholder="Es. Vascellero: nel calendario arrivo/partenza, sabato e domenica in verde e in grassetto"></textarea>
-                    <div class="ric-actions"><span></span><button class="btn-update" id="ric-send">Invia richiesta</button></div>
+                    <div class="ric-actions"><span class="ric-speed" id="ric-speed">${_ricSpeedHtml()}</span><button class="btn-update" id="ric-send">Invia richiesta</button></div>
                 </div>
             </div>
             <div class="card">
