@@ -1511,7 +1511,7 @@ setInterval(async () => {
     _ricLastMsg = last;
 }, 3000);
 const RIC_STATI = {
-    nuova:     { label: 'In attesa di Mario', cls: 'ric-nuova' },
+    nuova:     { label: 'Ricevuta',           cls: 'ric-nuova' },
     in_corso:  { label: 'In lavorazione',     cls: 'ric-corso' },
     domanda:   { label: 'Serve una risposta', cls: 'ric-domanda' },
     fatta:     { label: 'Fatta',              cls: 'ric-fatta' },
