@@ -322,6 +322,55 @@ async function refresh() {
     updateRichiesteBadge();
 }
 
+// ─── SILENZIO: errore vero o campagne spente? ─────────────────────────────────
+// Un sito online senza richieste da > 24h NON è per forza rotto: se nessuno vede il form
+// (campagne spente, poco traffico) è normale. I siti dal plugin 2.2.445 mandano l'evento
+// 'form_traffic' con le visualizzazioni del form; i più vecchi usano una soglia proporzionata
+// al ritmo abituale dell'hotel.
+async function fetchFormTraffic() {
+    const fromTs = new Date(Date.now() - 30 * 3600000).toISOString();
+    const base = () => _SBq.from('mon_events').select('site_id, created_at, payload').eq('event_type', 'form_traffic').gte('created_at', fromTs).order('created_at', { ascending: false });
+    const { count } = await _SBq.from('mon_events').select('site_id', { count: 'exact', head: true }).eq('event_type', 'form_traffic').gte('created_at', fromTs);
+    const pages = Math.max(1, Math.ceil((count || 0) / 1000));
+    const res = await Promise.all(Array.from({ length: pages }, (_, i) => base().range(i * 1000, i * 1000 + 999)));
+    const latest = {};
+    res.flatMap(r => r.data || []).forEach(e => {
+        if (!latest[e.site_id] || e.created_at > latest[e.site_id].created_at) latest[e.site_id] = e;
+    });
+    const out = {}; Object.keys(latest).forEach(k => { out[k] = latest[k].payload || {}; });
+    return out;
+}
+
+// Ritorna null (tutto ok), {level:'error', title, text} oppure {level:'quiet', title, text}
+function silenceVerdict(site, submits30 /* array di timestamp ms */, traffic) {
+    const now = Date.now();
+    const online = site.last_heartbeat && (now - new Date(site.last_heartbeat).getTime()) < 25 * 3600000;
+    if (!online || !submits30 || !submits30.length) return null;
+    const lastMon = Math.max(...submits30);
+    const silence = now - lastMon;
+    if (silence <= 24 * 3600000) return null;
+    const fmtAgo = ms => { const h = Math.floor(ms / 3600000); return h >= 48 ? Math.floor(h / 24) + ' giorni' : h + 'h'; };
+    const ago = fmtAgo(silence);
+    const t = traffic && traffic[site.site_id];
+    if (t) {
+        const lastLocal = t.last_submit_at ? new Date(t.last_submit_at).getTime() : 0;
+        if (lastLocal && lastLocal > lastMon + 2 * 3600000)
+            return { level: 'error', title: 'Richieste ferme nel sito', text: `le richieste arrivano al sito (ultima ${fmtAgo(now - lastLocal)} fa) ma non al monitoring: integrazioni ferme` };
+        const v = Number(t.views_since_last_submit) || 0;
+        const rate = (Number(t.views_30d) >= 50 && Number(t.submits_30d) >= 3) ? Number(t.submits_30d) / Number(t.views_30d) : null;
+        const expected = rate ? v * rate : v / 50;
+        if (expected >= 4)
+            return { level: 'error', title: 'Form visto ma nessuna richiesta', text: `il form è stato visto ${v} volte dall'ultima richiesta (${ago} fa) senza nessun invio${rate ? `; di solito ne arriverebbero circa ${Math.round(expected)}` : ''}` };
+        return { level: 'quiet', title: v < 10 ? 'Nessuna visita al form' : 'Poche visite al form', text: `nessuna richiesta da ${ago}, ma il form è stato visto solo ${v} volte: probabilmente campagne spente o poco traffico` };
+    }
+    // Plugin vecchio (senza conteggio visite): soglia = 4 volte l'intervallo medio tra due richieste, minimo 24h
+    const avgGap = (30 * 86400000) / submits30.length;
+    const thr = Math.max(24 * 3600000, 4 * avgGap);
+    if (silence > thr)
+        return { level: 'error', title: 'Non riceve richieste', text: `il sito è online ma non entra nessuna richiesta da ${ago}, molto più del solito per questo hotel` };
+    return { level: 'quiet', title: 'Silenzio nella norma', text: `nessuna richiesta da ${ago}, nella norma per il ritmo di questo hotel` };
+}
+
 // ─── VIEW: PLUGIN ─────────────────────────────────────────────────────────────
 async function loadPlugins(silent = false) {
     currentView = 'plugins'; showView('plugins'); setActiveNav('nav-plugin');
@@ -360,14 +409,13 @@ async function loadPlugins(silent = false) {
         .map(e => e.site_id));
     // Siti "FERMI": online ma senza richieste da > 24h pur avendone storico (background morto, come Golf 23/06).
     // È un PROBLEMA da segnalare anche se non c'è un errore registrato (lì non arriva proprio nulla).
-    const lastSubmit = {};
-    (eventsAll || []).forEach(e => { lastSubmit[e.site_id] = e.created_at; });
-    const SILENT_MS = 24 * 3600000;
+    const subsBySite = {};
+    (eventsAll || []).forEach(e => { (subsBySite[e.site_id] = subsBySite[e.site_id] || []).push(new Date(e.created_at).getTime()); });
+    const traffic = await fetchFormTraffic().catch(() => ({}));
     const silentSites = new Set();
     (sites || []).forEach(s => {
-        const hrs2 = s.last_heartbeat ? (now - new Date(s.last_heartbeat)) / 3600000 : 9999;
-        const last = lastSubmit[s.site_id];
-        if (hrs2 < 25 && last && (now - new Date(last).getTime()) > SILENT_MS) silentSites.add(s.site_id);
+        const v = silenceVerdict(s, subsBySite[s.site_id], traffic);
+        if (v && v.level === 'error') silentSites.add(s.site_id);
     });
     const problemSites = new Set([...sitesWithErrors, ...silentSites]);
     const plugins = {};
@@ -525,8 +573,16 @@ async function loadErrors(silent = false) {
     const [{ data: errStats }, { data: allSites }, { data: ev30 }] = await Promise.all([
         _SBq.from('mon_integration_stats').select('site_id, integration, error_message, created_at').eq('status','error').gte('created_at', yesterday.toISOString()).order('created_at',{ascending:false}),
         _SBq.from('mon_sites').select('*'),
-        _SBq.from('mon_events').select('site_id, created_at').eq('event_type','form_submitted').gte('created_at', thirtyAgo.toISOString()).order('created_at',{ascending:false}).limit(1000)
+        (async () => {
+            const fromTs = thirtyAgo.toISOString();
+            const base = () => _SBq.from('mon_events').select('site_id, created_at').eq('event_type','form_submitted').gte('created_at', fromTs).order('created_at',{ascending:false});
+            const { count } = await _SBq.from('mon_events').select('site_id', { count: 'exact', head: true }).eq('event_type','form_submitted').gte('created_at', fromTs);
+            const pages = Math.max(1, Math.ceil((count || 0) / 1000));
+            const res = await Promise.all(Array.from({ length: pages }, (_, i) => base().range(i * 1000, i * 1000 + 999)));
+            return { data: res.flatMap(r => r.data || []) };
+        })()
     ]);
+    const traffic = await fetchFormTraffic().catch(() => ({}));
     const siteMap = {}; (allSites||[]).forEach(s => { siteMap[s.site_id] = s; });
     const bysite = {};
     (errStats||[]).forEach(e => {
@@ -539,27 +595,24 @@ async function loadErrors(silent = false) {
     const data = Object.values(bysite);
 
     // SILENZIO = ERRORE: sito online ma fermo da > 24h pur avendo storico richieste (la richiesta arriva e non entra niente).
-    const lastEv = {};
-    (ev30||[]).forEach(e => { if (!lastEv[e.site_id]) lastEv[e.site_id] = e.created_at; });
-    const silentSites = (allSites||[]).filter(s => {
-        const online = s.last_heartbeat && (Date.now() - new Date(s.last_heartbeat).getTime()) < 25 * 3600000;
-        const last = lastEv[s.site_id];
-        return online && last && (Date.now() - new Date(last).getTime()) > 86400000;
-    });
+    const subsBySite = {};
+    (ev30||[]).forEach(e => { (subsBySite[e.site_id] = subsBySite[e.site_id] || []).push(new Date(e.created_at).getTime()); });
+    const verdicts = {};
+    (allSites||[]).forEach(s => { const v = silenceVerdict(s, subsBySite[s.site_id], traffic); if (v) verdicts[s.site_id] = v; });
+    const silentSites = (allSites||[]).filter(s => verdicts[s.site_id]?.level === 'error');
 
     if (data.length === 0 && silentSites.length === 0) {
         el.innerHTML = `<button class="btn-back" id="back-err">← Torna alla home</button>` + emptyHtml('Nessun errore nelle ultime 24h','Tutto funziona correttamente.');
         document.getElementById('back-err').addEventListener('click', loadPlugins); return;
     }
     const silentHtml = silentSites.map(s => {
-        const hrsAgo = Math.floor((Date.now() - new Date(lastEv[s.site_id]).getTime()) / 3600000);
-        const ago = hrsAgo >= 48 ? Math.floor(hrsAgo / 24) + ' giorni' : hrsAgo + 'h';
+        const vd = verdicts[s.site_id];
         return `<div class="card" style="margin-bottom:16px;border-left:4px solid #d82d6b">
             <div class="card-header">
                 <div><span class="card-title">${esc(s.site_name||s.site_id)}</span><span style="font-size:12px;color:var(--grey);margin-left:10px">${esc(s.site_url||'')}</span></div>
                 <button class="btn-detail" data-site="${esc(s.site_id)}">Vedi dettaglio →</button>
             </div>
-            <div style="padding:4px 0"><div class="log-item"><span class="log-level error">fermo</span><span class="log-message"><strong>Non riceve richieste</strong> — il sito è online ma non entra nessuna richiesta da ${ago} (possibile background/integrazioni fermi, come Golf)</span><span class="log-time">silenzio</span></div></div>
+            <div style="padding:4px 0"><div class="log-item"><span class="log-level error">fermo</span><span class="log-message"><strong>${esc(vd.title)}</strong> — ${esc(vd.text)}</span><span class="log-time">silenzio</span></div></div>
         </div>`;
     }).join('');
     el.innerHTML = `<button class="btn-back" id="back-err">← Torna alla home</button>
