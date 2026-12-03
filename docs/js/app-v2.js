@@ -1527,8 +1527,8 @@ async function updateRichiesteBadge() {
 
 async function loadRichieste(silent = false) {
     currentView = 'richieste'; showView('richieste'); setActiveNav('nav-richieste');
-    setBreadcrumb([{ label: 'Richieste modifiche', active: true }]);
-    setHero('Richieste', 'Richieste modifiche al plugin');
+    setBreadcrumb([{ label: 'in3pida AI', active: true }]);
+    setHero('in3pida AI', 'Richieste modifiche al plugin');
     const el = document.getElementById('richieste-container');
     if (!silent) el.innerHTML = loadingHtml();
 
