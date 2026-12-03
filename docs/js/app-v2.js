@@ -1499,6 +1499,8 @@ async function deleteUser(id, name) {
 // (solo dopo il suo ok) e aggiorna lo stato. Tabelle: mon_richieste, mon_richieste_msg.
 let _ricSel = null;
 let _ricSig = '';
+// mentre la pagina Richieste è aperta controlla le risposte ogni 10 secondi
+setInterval(() => { if (currentView === 'richieste' && !document.hidden) loadRichieste(true); }, 10000);
 const RIC_STATI = {
     nuova:     { label: 'In attesa di Mario', cls: 'ric-nuova' },
     in_corso:  { label: 'In lavorazione',     cls: 'ric-corso' },
