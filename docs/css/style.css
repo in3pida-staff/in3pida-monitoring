@@ -832,3 +832,38 @@ select.profile-input:focus, .profile-input select:focus { border-color: var(--ma
 .req-table th{text-align:left;padding:8px 10px;color:#999;font-weight:700;font-size:.72rem;text-transform:uppercase;letter-spacing:.03em;border-bottom:2px solid #f0f0f6}
 .req-table td{padding:10px;border-bottom:1px solid #f4f4f8;color:#333}
 .req-table tbody tr:hover{background:#faf9fc}
+
+/* ─── RICHIESTE MODIFICHE ─────────────────────────────────────────────────── */
+.ric-layout{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:20px;align-items:start}
+.ric-col{display:flex;flex-direction:column;gap:20px;min-width:0}
+.ric-col .card{margin-bottom:0}
+.ric-new-body,.ric-reply{padding:16px 24px 20px;display:flex;flex-direction:column;gap:10px}
+.ric-help{font-size:12.5px;color:var(--grey);font-weight:600}
+.ric-new-body textarea,.ric-reply textarea{width:100%;font-family:var(--font);font-size:14px;line-height:1.5;border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px 12px;resize:vertical;color:var(--dark);background:#fff}
+.ric-new-body textarea:focus,.ric-reply textarea:focus{outline:none;border-color:var(--magenta);box-shadow:0 0 0 3px var(--magenta-bg, #fce8ef)}
+.ric-actions{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.ric-note{font-size:11.5px;color:var(--grey)}
+.ric-list{display:flex;flex-direction:column}
+.ric-item{display:flex;flex-direction:column;gap:6px;text-align:left;width:100%;background:none;border:0;border-top:1px solid var(--border);padding:14px 24px;cursor:pointer;font-family:var(--font)}
+.ric-item:hover{background:#faf9fc}
+.ric-item.active{background:#fdf0f5;box-shadow:inset 3px 0 0 var(--magenta)}
+.ric-item-title{font-size:13.5px;font-weight:700;color:var(--dark);line-height:1.35}
+.ric-item-meta{display:flex;gap:10px;align-items:center;font-size:11.5px;color:var(--grey);flex-wrap:wrap}
+.ric-pill{display:inline-block;font-size:10.5px;font-weight:700;letter-spacing:.03em;border-radius:20px;padding:3px 10px;white-space:nowrap}
+.ric-nuova{background:var(--grey-bg);color:var(--grey-text)}
+.ric-corso{background:#e3f5f9;color:var(--cyan2)}
+.ric-domanda{background:var(--yellow-bg);color:var(--yellow-text)}
+.ric-fatta{background:var(--green-bg);color:var(--green-text)}
+.ric-annullata{background:var(--grey-bg);color:var(--grey-dot);text-decoration:line-through}
+.ric-thread-head{align-items:flex-start;gap:12px}
+.ric-sub{font-size:11.5px;color:var(--grey);margin-top:4px;font-weight:500}
+.ric-msgs{display:flex;flex-direction:column;gap:12px;padding:20px 24px;max-height:56vh;overflow-y:auto;background:#fafafc;border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+.ric-msg{max-width:88%;border-radius:10px;padding:10px 14px;font-size:13.5px;line-height:1.55}
+.ric-msg.from-staff{align-self:flex-end;background:#fff;border:1px solid var(--border)}
+.ric-msg.from-claude{align-self:flex-start;background:#fff;border:1px solid var(--border);box-shadow:inset 3px 0 0 var(--magenta)}
+.ric-msg-head{display:flex;gap:10px;justify-content:space-between;font-size:11px;color:var(--grey);margin-bottom:4px}
+.ric-msg.from-claude .ric-msg-head strong{color:var(--magenta)}
+.ric-msg-text{color:var(--dark);word-wrap:break-word}
+.ric-done{margin:16px 24px 0;padding:12px 14px;border-radius:var(--radius-sm);background:var(--green-bg);color:var(--green-text);font-size:13px}
+.ric-empty{padding:28px 24px;color:var(--grey);font-size:13px}
+@media (max-width:900px){.ric-layout{grid-template-columns:1fr}}

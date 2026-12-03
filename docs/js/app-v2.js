@@ -83,6 +83,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('nav-plugin').addEventListener('click', loadPlugins);
     document.getElementById('nav-errors').addEventListener('click', loadErrors);
     document.getElementById('nav-users').addEventListener('click', loadUsers);
+    document.getElementById('nav-richieste').addEventListener('click', () => loadRichieste());
+    updateRichiesteBadge();
     document.getElementById('nav-procedure').addEventListener('click', () => {
         window.open('https://docs.google.com/document/d/1m06Z4Qtbomit8cjJyu7Ac7PvDnTgf2j6Nq3kzau43ac/edit?usp=drive_link', '_blank', 'noopener');
     });
@@ -315,6 +317,8 @@ async function refresh() {
     else if (currentView === 'sites'  && currentPlugin) loadSites(currentPlugin, true);
     else if (currentView === 'site'   && currentSite)   loadSiteDetail(currentSite, true);
     else if (currentView === 'errors')               loadErrors(true);
+    else if (currentView === 'richieste')            loadRichieste(true);
+    updateRichiesteBadge();
 }
 
 // ─── VIEW: PLUGIN ─────────────────────────────────────────────────────────────
@@ -1344,7 +1348,7 @@ function logRowHtml(log) {
 }
 
 // ─── UI HELPERS ───────────────────────────────────────────────────────────────
-function showView(view) { ['plugins','sites','site','errors','users'].forEach(v => document.getElementById(`view-${v}`).style.display = v===view?'':'none'); }
+function showView(view) { ['plugins','sites','site','errors','users','richieste'].forEach(v => document.getElementById(`view-${v}`).style.display = v===view?'':'none'); }
 function setHero(label, title, stats) {
     document.getElementById('hero-label').textContent = label;
     document.getElementById('hero-title').textContent = title;
@@ -1488,4 +1492,153 @@ async function deleteUser(id, name) {
     const { error } = await _SB.from('mon_profiles').delete().eq('id', id);
     if (error) { if2Modal('Errore: ' + error.message); return; }
     loadUsers();
+}
+
+// ─── VISTA RICHIESTE MODIFICHE ────────────────────────────────────────────────
+// Lo staff scrive cosa cambiare nel plugin; Claude risponde dalla chat di Mario
+// (solo dopo il suo ok) e aggiorna lo stato. Tabelle: mon_richieste, mon_richieste_msg.
+let _ricSel = null;
+let _ricSig = '';
+const RIC_STATI = {
+    nuova:     { label: 'In attesa di Mario', cls: 'ric-nuova' },
+    in_corso:  { label: 'In lavorazione',     cls: 'ric-corso' },
+    domanda:   { label: 'Serve una risposta', cls: 'ric-domanda' },
+    fatta:     { label: 'Fatta',              cls: 'ric-fatta' },
+    annullata: { label: 'Annullata',          cls: 'ric-annullata' },
+};
+
+async function updateRichiesteBadge() {
+    const b = document.getElementById('ric-badge'); if (!b) return;
+    const { count, error } = await _SB.from('mon_richieste').select('id', { count: 'exact', head: true }).eq('stato', 'domanda');
+    if (error || !count) { b.style.display = 'none'; return; }
+    b.textContent = count; b.style.display = '';
+}
+
+async function loadRichieste(silent = false) {
+    currentView = 'richieste'; showView('richieste'); setActiveNav('nav-richieste');
+    setBreadcrumb([{ label: 'Richieste modifiche', active: true }]);
+    setHero('Richieste', 'Richieste modifiche al plugin');
+    const el = document.getElementById('richieste-container');
+    if (!silent) el.innerHTML = loadingHtml();
+
+    const [r1, r2] = await Promise.all([
+        _SB.from('mon_richieste').select('*').order('updated_at', { ascending: false }).limit(200),
+        _SB.from('mon_richieste_msg').select('*').order('created_at', { ascending: true }).limit(2000),
+    ]);
+    if (r1.error || r2.error) {
+        if (!silent) el.innerHTML = emptyHtml('Pagina non ancora attiva', 'Manca la tabella delle richieste nel database: va creata una volta dal SQL Editor (file security/richieste-modifiche.sql).');
+        return;
+    }
+    const sig = JSON.stringify([r1.data.map(r => [r.id, r.stato, r.updated_at]), r2.data.length]);
+    if (silent && sig === _ricSig) return;
+    _ricSig = sig;
+    renderRichieste(r1.data, r2.data);
+}
+
+function renderRichieste(list, msgs) {
+    const el = document.getElementById('richieste-container');
+    // conserva quello che l'utente sta scrivendo
+    const draftNew = document.getElementById('ric-new-text')?.value || '';
+    const draftReply = document.getElementById('ric-reply-text')?.value || '';
+    if (_ricSel && !list.some(r => r.id === _ricSel)) _ricSel = null;
+    if (_ricSel === null && list.length) _ricSel = list[0].id;
+
+    const byId = {};
+    msgs.forEach(m => { (byId[m.richiesta_id] = byId[m.richiesta_id] || []).push(m); });
+    const pill = st => { const s = RIC_STATI[st] || { label: st, cls: '' }; return `<span class="ric-pill ${s.cls}">${esc(s.label)}</span>`; };
+    const who = m => m.autore === 'claude' ? 'Claude' : (m.autore_nome || String(m.autore).split('@')[0]);
+    const fmtTime = d => new Date(d).toLocaleString('it-IT', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+    const sel = list.find(r => r.id === _ricSel);
+    const thread = sel ? (byId[sel.id] || []) : [];
+
+    el.innerHTML = `
+    <div class="ric-layout">
+        <div class="ric-col">
+            <div class="card ric-new">
+                <div class="card-header"><span class="card-title">Nuova richiesta</span></div>
+                <div class="ric-new-body">
+                    <label for="ric-new-text" class="ric-help">Scrivi cosa va cambiato nel plugin e per quale hotel. Più dettagli dai, meno domande ti arrivano.</label>
+                    <textarea id="ric-new-text" rows="4" placeholder="Es. Vascellero: nel calendario arrivo/partenza, sabato e domenica in verde e in grassetto"></textarea>
+                    <div class="ric-actions"><span class="ric-note">La legge Claude; parte solo dopo l'ok di Mario.</span><button class="btn-update" id="ric-send">Invia richiesta</button></div>
+                </div>
+            </div>
+            <div class="card">
+                <div class="card-header"><span class="card-title">${list.length} richieste</span></div>
+                ${list.length ? `<div class="ric-list">${list.map(r => `
+                    <button class="ric-item${r.id === _ricSel ? ' active' : ''}" data-id="${r.id}" type="button">
+                        <span class="ric-item-title">${esc(r.titolo)}</span>
+                        <span class="ric-item-meta">${pill(r.stato)}<span>${esc(r.autore_nome || String(r.autore_email).split('@')[0])} · ${timeAgo(r.updated_at)}</span></span>
+                    </button>`).join('')}</div>` : `<div class="ric-empty">Nessuna richiesta per ora.</div>`}
+            </div>
+        </div>
+        <div class="ric-col">
+            ${sel ? `<div class="card ric-thread">
+                <div class="card-header ric-thread-head">
+                    <div><div class="card-title">${esc(sel.titolo)}</div><div class="ric-sub">#${sel.id} · aperta da ${esc(sel.autore_nome || sel.autore_email)} il ${fmtDate(sel.created_at)}${sel.versione ? ` · <strong>versione ${esc(sel.versione)}</strong>` : ''}</div></div>
+                    ${pill(sel.stato)}
+                </div>
+                <div class="ric-msgs">${thread.map(m => `
+                    <div class="ric-msg ${m.autore === 'claude' ? 'from-claude' : 'from-staff'}">
+                        <div class="ric-msg-head"><strong>${esc(who(m))}</strong><span>${fmtTime(m.created_at)}</span></div>
+                        <div class="ric-msg-text">${esc(m.testo).replace(/\n/g, '<br>')}</div>
+                    </div>`).join('')}</div>
+                ${sel.stato === 'fatta' && sel.versione ? `<div class="ric-done">Versione <strong>${esc(sel.versione)}</strong> pubblicata. Per vederla sul sito dell'hotel: pagina Plugin → in3pida Form 2.0 → <strong>Aggiorna</strong> sul sito.</div>` : ''}
+                ${sel.stato !== 'annullata' ? `<div class="ric-reply">
+                    <label for="ric-reply-text" class="ric-help">${sel.stato === 'domanda' ? 'Claude ti ha fatto una domanda: rispondi qui.' : 'Aggiungi un dettaglio o rispondi'}</label>
+                    <textarea id="ric-reply-text" rows="3" placeholder="Scrivi un messaggio…"></textarea>
+                    <div class="ric-actions"><span></span><button class="btn-ping" id="ric-reply-send">Invia</button></div>
+                </div>` : ''}
+            </div>` : `<div class="card"><div class="ric-empty">Scrivi la prima richiesta a sinistra.</div></div>`}
+        </div>
+    </div>`;
+
+    document.getElementById('ric-new-text').value = draftNew;
+    const rt = document.getElementById('ric-reply-text'); if (rt) rt.value = draftReply;
+    const box = el.querySelector('.ric-msgs'); if (box) box.scrollTop = box.scrollHeight;
+
+    el.querySelectorAll('.ric-item').forEach(b => b.addEventListener('click', () => {
+        _ricSel = Number(b.dataset.id);
+        const rt2 = document.getElementById('ric-reply-text'); if (rt2) rt2.value = '';
+        renderRichieste(list, msgs);
+    }));
+    document.getElementById('ric-send').addEventListener('click', sendRichiesta);
+    const rs = document.getElementById('ric-reply-send'); if (rs) rs.addEventListener('click', () => sendRichiestaMsg(sel.id));
+}
+
+async function _ricAuthor() {
+    // email presa dalla sessione: è quella che il database controlla
+    const { data } = await _SB.auth.getSession();
+    return { email: data?.session?.user?.email || currentProfile?.email || '', nome: currentProfile?.full_name || '' };
+}
+
+async function sendRichiesta() {
+    const ta = document.getElementById('ric-new-text');
+    const testo = (ta.value || '').trim();
+    if (testo.length < 10) { if2Modal('Scrivi la richiesta con qualche dettaglio in più.'); return; }
+    const btn = document.getElementById('ric-send'); btn.disabled = true; btn.textContent = 'Invio…';
+    const a = await _ricAuthor();
+    const titolo = testo.split('\n')[0].slice(0, 120);
+    const { data, error } = await _SB.from('mon_richieste').insert({ autore_email: a.email, autore_nome: a.nome, titolo }).select('id').single();
+    if (!error) {
+        const r = await _SB.from('mon_richieste_msg').insert({ richiesta_id: data.id, autore: a.email, autore_nome: a.nome, testo });
+        if (r.error) { btn.disabled = false; btn.textContent = 'Invia richiesta'; if2Modal('Richiesta creata, ma il testo non è stato salvato: ' + r.error.message); return; }
+        ta.value = ''; _ricSel = data.id; _ricSig = '';
+        await loadRichieste(true);
+        return;
+    }
+    btn.disabled = false; btn.textContent = 'Invia richiesta';
+    if2Modal('Invio non riuscito: ' + error.message);
+}
+
+async function sendRichiestaMsg(id) {
+    const ta = document.getElementById('ric-reply-text');
+    const testo = (ta.value || '').trim();
+    if (!testo) return;
+    const btn = document.getElementById('ric-reply-send'); btn.disabled = true; btn.textContent = 'Invio…';
+    const a = await _ricAuthor();
+    const { error } = await _SB.from('mon_richieste_msg').insert({ richiesta_id: id, autore: a.email, autore_nome: a.nome, testo });
+    if (error) { btn.disabled = false; btn.textContent = 'Invia'; if2Modal('Invio non riuscito: ' + error.message); return; }
+    ta.value = ''; _ricSig = '';
+    await loadRichieste(true);
 }
