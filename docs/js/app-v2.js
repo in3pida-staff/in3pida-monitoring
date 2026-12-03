@@ -1573,7 +1573,7 @@ function renderRichieste(all, msgs) {
                 <div class="ric-new-body">
                     <label for="ric-new-text" class="ric-help">Scrivi cosa va cambiato nel plugin e per quale hotel. Più dettagli dai, meno domande ti arrivano.</label>
                     <textarea id="ric-new-text" rows="4" placeholder="Es. Vascellero: nel calendario arrivo/partenza, sabato e domenica in verde e in grassetto"></textarea>
-                    <div class="ric-actions"><span class="ric-note">La legge Claude; parte solo dopo l'ok di Mario.</span><button class="btn-update" id="ric-send">Invia richiesta</button></div>
+                    <div class="ric-actions"><span></span><button class="btn-update" id="ric-send">Invia richiesta</button></div>
                 </div>
             </div>
             <div class="card">
