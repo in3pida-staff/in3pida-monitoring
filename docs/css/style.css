@@ -867,3 +867,8 @@ select.profile-input:focus, .profile-input select:focus { border-color: var(--ma
 .ric-done{margin:16px 24px 0;padding:12px 14px;border-radius:var(--radius-sm);background:var(--green-bg);color:var(--green-text);font-size:13px}
 .ric-empty{padding:28px 24px;color:var(--grey);font-size:13px}
 @media (max-width:900px){.ric-layout{grid-template-columns:1fr}}
+.ric-tabs{gap:6px;justify-content:flex-start}
+.ric-tab{font-family:var(--font);font-size:13px;font-weight:700;color:var(--grey);background:none;border:0;border-radius:20px;padding:6px 14px;cursor:pointer}
+.ric-tab:hover{background:var(--light)}
+.ric-tab.active{background:var(--dark);color:#fff}
+.ric-head-right{display:flex;align-items:center;gap:10px;flex-shrink:0}

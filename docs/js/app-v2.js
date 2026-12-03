@@ -1499,6 +1499,7 @@ async function deleteUser(id, name) {
 // (solo dopo il suo ok) e aggiorna lo stato. Tabelle: mon_richieste, mon_richieste_msg.
 let _ricSel = null;
 let _ricSig = '';
+let _ricTab = 'attive';
 // mentre la pagina Richieste è aperta controlla ogni 3 secondi se c'è un messaggio nuovo
 // (query leggera sull'ultimo id; ricarica tutto solo se è cambiato)
 let _ricLastMsg = null;
@@ -1539,13 +1540,15 @@ async function loadRichieste(silent = false) {
         if (!silent) el.innerHTML = emptyHtml('Pagina non ancora attiva', 'Manca la tabella delle richieste nel database: va creata una volta dal SQL Editor (file security/richieste-modifiche.sql).');
         return;
     }
-    const sig = JSON.stringify([r1.data.map(r => [r.id, r.stato, r.updated_at]), r2.data.length]);
+    const sig = JSON.stringify([r1.data.map(r => [r.id, r.stato, r.updated_at, r.archiviata]), r2.data.length]);
     if (silent && sig === _ricSig) return;
     _ricSig = sig;
     renderRichieste(r1.data, r2.data);
 }
 
-function renderRichieste(list, msgs) {
+function renderRichieste(all, msgs) {
+    const nArch = all.filter(r => r.archiviata).length;
+    const list = all.filter(r => _ricTab === 'archiviate' ? r.archiviata : !r.archiviata);
     const el = document.getElementById('richieste-container');
     // conserva quello che l'utente sta scrivendo
     const draftNew = document.getElementById('ric-new-text')?.value || '';
@@ -1574,19 +1577,22 @@ function renderRichieste(list, msgs) {
                 </div>
             </div>
             <div class="card">
-                <div class="card-header"><span class="card-title">${list.length} richieste</span></div>
+                <div class="card-header ric-tabs">
+                    <button type="button" class="ric-tab${_ricTab === 'attive' ? ' active' : ''}" data-tab="attive">Attive (${all.length - nArch})</button>
+                    <button type="button" class="ric-tab${_ricTab === 'archiviate' ? ' active' : ''}" data-tab="archiviate">Archiviate (${nArch})</button>
+                </div>
                 ${list.length ? `<div class="ric-list">${list.map(r => `
                     <button class="ric-item${r.id === _ricSel ? ' active' : ''}" data-id="${r.id}" type="button">
                         <span class="ric-item-title">${esc(r.titolo)}</span>
                         <span class="ric-item-meta">${pill(r.stato)}<span>${esc(r.autore_nome || String(r.autore_email).split('@')[0])} · ${timeAgo(r.updated_at)}</span></span>
-                    </button>`).join('')}</div>` : `<div class="ric-empty">Nessuna richiesta per ora.</div>`}
+                    </button>`).join('')}</div>` : `<div class="ric-empty">${_ricTab === 'archiviate' ? 'Nessuna conversazione archiviata.' : 'Nessuna richiesta aperta.'}</div>`}
             </div>
         </div>
         <div class="ric-col">
             ${sel ? `<div class="card ric-thread">
                 <div class="card-header ric-thread-head">
                     <div><div class="card-title">${esc(sel.titolo)}</div><div class="ric-sub">#${sel.id} · aperta da ${esc(sel.autore_nome || sel.autore_email)} il ${fmtDate(sel.created_at)}${sel.versione ? ` · <strong>versione ${esc(sel.versione)}</strong>` : ''}</div></div>
-                    ${pill(sel.stato)}
+                    <div class="ric-head-right">${pill(sel.stato)}<button type="button" class="btn-ping" id="ric-archive">${sel.archiviata ? 'Ripristina' : 'Archivia'}</button></div>
                 </div>
                 <div class="ric-msgs">${thread.map(m => `
                     <div class="ric-msg ${m.autore === 'claude' ? 'from-claude' : 'from-staff'}">
@@ -1599,7 +1605,7 @@ function renderRichieste(list, msgs) {
                     <textarea id="ric-reply-text" rows="3" placeholder="Scrivi un messaggio…"></textarea>
                     <div class="ric-actions"><span></span><button class="btn-ping" id="ric-reply-send">Invia</button></div>
                 </div>` : ''}
-            </div>` : `<div class="card"><div class="ric-empty">Scrivi la prima richiesta a sinistra.</div></div>`}
+            </div>` : `<div class="card"><div class="ric-empty">${_ricTab === 'archiviate' ? 'Seleziona una conversazione archiviata.' : 'Scrivi una richiesta a sinistra.'}</div></div>`}
         </div>
     </div>`;
 
@@ -1610,8 +1616,21 @@ function renderRichieste(list, msgs) {
     el.querySelectorAll('.ric-item').forEach(b => b.addEventListener('click', () => {
         _ricSel = Number(b.dataset.id);
         const rt2 = document.getElementById('ric-reply-text'); if (rt2) rt2.value = '';
-        renderRichieste(list, msgs);
+        renderRichieste(all, msgs);
     }));
+    el.querySelectorAll('.ric-tab').forEach(b => b.addEventListener('click', () => {
+        if (_ricTab === b.dataset.tab) return;
+        _ricTab = b.dataset.tab; _ricSel = null;
+        renderRichieste(all, msgs);
+    }));
+    const ab = document.getElementById('ric-archive');
+    if (ab) ab.addEventListener('click', async () => {
+        ab.disabled = true;
+        const { error } = await _SB.from('mon_richieste').update({ archiviata: !sel.archiviata }).eq('id', sel.id);
+        if (error) { ab.disabled = false; if2Modal('Archiviazione non riuscita: ' + error.message); return; }
+        _ricSel = null; _ricSig = '';
+        await loadRichieste(true);
+    });
     document.getElementById('ric-send').addEventListener('click', sendRichiesta);
     const rs = document.getElementById('ric-reply-send'); if (rs) rs.addEventListener('click', () => sendRichiestaMsg(sel.id));
 }
