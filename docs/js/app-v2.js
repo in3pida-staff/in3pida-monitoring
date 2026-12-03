@@ -1678,6 +1678,10 @@ function renderRichieste(all, msgs) {
     const thread = sel ? (byId[sel.id] || []) : [];
 
     el.innerHTML = `
+    <div class="ric-links">
+        <a class="ric-link" href="${RIC_GUIDA_URL}" target="_blank" rel="noopener">Guida operativa ↗</a>
+        <button type="button" class="ric-link" id="ric-rules-btn">Regole</button>
+    </div>
     <div class="ric-layout">
         <div class="ric-col">
             <div class="card ric-new">
@@ -1744,7 +1748,68 @@ function renderRichieste(all, msgs) {
         await loadRichieste(true);
     });
     document.getElementById('ric-send').addEventListener('click', sendRichiesta);
+    document.getElementById('ric-rules-btn').addEventListener('click', openRicRules);
     const rs = document.getElementById('ric-reply-send'); if (rs) rs.addEventListener('click', () => sendRichiestaMsg(sel.id));
+}
+
+const RIC_GUIDA_URL = 'https://claude.ai/artifact/QiakW5ycFvWgPEvxd6qexo';
+
+// Regole decise per in3pida Form (mostrate dal pulsante "Regole")
+const RIC_REGOLE = [
+    { t: 'Sviluppo', r: [
+        'Le modifiche si fanno sempre sul plugin, valgono per tutti gli hotel. Mai interventi sul sito di un singolo hotel.',
+        'Se una cosa serve a un hotel solo, diventa un\'opzione spenta di default, che si accende solo per quell\'hotel.',
+        'Si modifica solo quello che è stato chiesto. Niente correzioni o "pulizie" fatte di propria iniziativa.',
+        'Non si tocca codice che funziona. Non si cambia niente per una causa non confermata.',
+        'Se dopo un aggiornamento qualcosa smette di funzionare, prima si confronta la versione nuova con quella precedente, poi si corregge.',
+        'Ogni nuova impostazione del form va aggiunta all\'elenco delle impostazioni predefinite, altrimenti al salvataggio viene persa.',
+        'Dopo ogni modifica al builder si apre un form per controllare: un errore svuota tutto il builder.',
+        'L\'auto-rilevamento dei campi per i CRM non si toglie mai: senza, alcuni gestionali smettono di ricevere le richieste.',
+        'Se un altro plugin del sito sovrascrive lo stile del form (calendario, menu a tendina), si forza lo stile del nostro.',
+        'Ogni modifica che l\'hotel o lo staff vede va spiegata nella sezione Aiuto del builder, con parole semplici.',
+        'Quando una cosa non si vede su un sito, non si risponde "è la cache": si verifica e si risolve.',
+    ]},
+    { t: 'Rilascio e aggiornamenti', r: [
+        'A ogni rilascio si alza il numero di versione e si lancia lo script di rilascio, che crea, firma e pubblica lo zip.',
+        'Tra due rilasci passano almeno 10 minuti. Chi rilascia avvisa gli altri e non riusa un numero di versione già usato.',
+        'Rilasciare non aggiorna nessun sito: i siti si aggiornano solo dal monitoring, con il pulsante Aggiorna.',
+        'Dopo una modifica importante si aggiornano prima uno o due siti, si controlla il form, poi si aggiornano gli altri.',
+        'Non si modificano file sui siti degli hotel via FTP, salvo emergenze concordate.',
+        'Non si fanno raffiche di richieste ai siti degli hotel dal proprio computer: SiteGround blocca la connessione.',
+    ]},
+    { t: 'Sicurezza', r: [
+        'Chiavi e password non vanno mai in chat, email, nel codice o nella guida.',
+        'La chiave di firma si passa solo di persona o con un password manager. Senza firma i siti rifiutano l\'aggiornamento.',
+        'Lo zip del plugin non deve contenere file privati: lo script di rilascio si blocca se li trova.',
+        'Nell\'archivio delle richieste non vanno dati personali: niente nome, email o telefono.',
+        'I database del monitoring e dell\'archivio richieste hanno regole di sicurezza attive: non si modificano senza concordarlo.',
+        'I dati del monitoring li vedono solo gli account con email @in3pida.it. in3pida AI la usano solo Sviluppatori e Admin.',
+    ]},
+    { t: 'Modalità di lavoro', r: [
+        'Chi sviluppa il plugin con l\'intelligenza artificiale lo fa solo da in3pida AI. Le modifiche si possono fare anche a mano, seguendo la guida.',
+        'Una richiesta, una modifica. Si scrivono sempre hotel, form, cosa si vede adesso e cosa si vuole.',
+        'Quando una richiesta è "Fatta", si aggiorna il sito dal monitoring e si controlla il form sul sito vero.',
+        'Le richieste fatte con email @in3pida.it sono escluse dalle statistiche e dal monitoring: per una prova vera si usa un\'altra email.',
+    ]},
+];
+
+function openRicRules() {
+    let ov = document.getElementById('ric-rules-overlay');
+    if (!ov) {
+        ov = document.createElement('div');
+        ov.id = 'ric-rules-overlay';
+        ov.className = 'info-overlay';
+        ov.innerHTML = `<div class="info-card ric-rules-card">
+            <div class="info-card-header"><span>Regole di in3pida Form</span><button class="info-close" type="button" id="ric-rules-close">✕</button></div>
+            <div class="info-card-body">${RIC_REGOLE.map(g => `
+                <div class="info-section-title">${esc(g.t)}</div>
+                <ol class="ric-rules-list">${g.r.map(x => `<li>${esc(x)}</li>`).join('')}</ol>`).join('<div class="info-divider"></div>')}
+            </div></div>`;
+        document.body.appendChild(ov);
+        ov.addEventListener('click', e => { if (e.target === ov) ov.style.display = 'none'; });
+        ov.querySelector('#ric-rules-close').addEventListener('click', () => { ov.style.display = 'none'; });
+    }
+    ov.style.display = 'flex';
 }
 
 async function _ricAuthor() {
