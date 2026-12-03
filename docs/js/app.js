@@ -557,7 +557,7 @@ async function loadSites(pluginName, silent = false) {
     el.innerHTML = `
         <button class="btn-back" id="back-to-plugins">← Torna ai plugin</button>
         <div class="card">
-            <div class="card-header"><span class="card-title">Installazioni — ${esc(displayName(pluginName))}</span><div style="display:flex;align-items:center;gap:12px"><span style="font-size:12px;color:var(--grey)">${enriched.length} siti</span>${pluginName==='in3pida-form-2'?`<button class="btn-update" id="btn-retry-supabase-all" style="background:#1a73e8;border-color:#1a73e8">&#8635; Rinvia DB falliti</button><span id="retry-last-result" style="font-size:11px;color:#666;white-space:nowrap">${(()=>{try{const r=JSON.parse(localStorage.getItem('if2_retry_result')||'null');return r?`Ultimo rinvio: ✓ ${r.ok} ✗ ${r.fail} — ${r.ts}`:''}catch(e){return ''}})()}</span>`:''} ${enriched.some(s=>{const lr=latestInfo(s.plugin_name);return !recentlyUpdated.has(s.site_id)&&lr&&s.plugin_version&&semverGt(lr.version,s.plugin_version);})?`<button class="btn-update" id="btn-update-all">Aggiorna tutti</button>`:''}</div></div>
+            <div class="card-header"><span class="card-title">Installazioni — ${esc(displayName(pluginName))}</span><div style="display:flex;align-items:center;gap:12px"><span style="font-size:12px;color:var(--grey)">${enriched.length} siti</span>${pluginName==='in3pida-form-2'?`<button class="btn-update" id="btn-retry-supabase-all" style="background:#1a73e8;border-color:#1a73e8">&#8635; Rinvia DB falliti</button><span id="retry-last-result" style="font-size:11px;color:#666;white-space:nowrap">${(()=>{try{const r=JSON.parse(localStorage.getItem('if2_retry_result')||'null');return r?`Ultimo rinvio: ✓ ${r.ok} ✗ ${r.fail} — ${r.ts}`:''}catch(e){return ''}})()}</span><button class="btn-update" id="btn-check-email" style="background:#d97706;border-color:#d97706">&#9993; Verifica email</button>`:''} ${enriched.some(s=>{const lr=latestInfo(s.plugin_name);return !recentlyUpdated.has(s.site_id)&&lr&&s.plugin_version&&semverGt(lr.version,s.plugin_version);})?`<button class="btn-update" id="btn-update-all">Aggiorna tutti</button>`:''}</div></div>
             <div class="sites-scroll"><table class="sites-table"><thead><tr><th>Stato</th><th>Sito</th>${_th('Ultima richiesta','last_request')}${_th('Tot. richieste','total_requests')}<th>Database / CRM / Amelia</th><th>Tipo CRM</th><th>Funzionalità</th><th>Ver.</th>${_th('Installato il','first_seen')}<th>Azioni</th></tr></thead>
             <tbody>${enriched.map(siteRowHtml).join('')}</tbody></table></div>
         </div>
@@ -595,6 +595,57 @@ async function loadSites(pluginName, silent = false) {
             if (span) span.textContent = `Ultimo rinvio: ✓ ${totalOk} ✗ ${totalFail} — ${ts}`;
             const msg = `✓ OK: ${totalOk}   ✗ Fail: ${totalFail}` + (errors.length ? '\n\n' + errors.join('\n') : '');
             if2Modal(msg);
+        });
+    }
+
+    const btnCheckEmail = document.getElementById('btn-check-email');
+    if (btnCheckEmail) {
+        btnCheckEmail.addEventListener('click', async () => {
+            const targets = enriched.filter(s => s.site_url && s.api_key);
+            if (!targets.length) { if2Modal('Nessun sito con API key configurata.'); return; }
+            btnCheckEmail.textContent = 'Controllo...'; btnCheckEmail.disabled = true;
+            const rows = [];
+            await Promise.all(targets.map(async s => {
+                try {
+                    const resp = await fetch(
+                        s.site_url.replace(/\/$/, '') + '/wp-json/if2/v1/email-config?api_key=' + encodeURIComponent(s.api_key),
+                        { signal: AbortSignal.timeout ? AbortSignal.timeout(10000) : undefined }
+                    );
+                    if (!resp.ok) { rows.push({ site: s.site_name || s.site_url, error: 'HTTP ' + resp.status }); return; }
+                    const json = await resp.json();
+                    (json.forms || []).forEach(f => {
+                        rows.push({
+                            site:    s.site_name || s.site_url || s.site_id,
+                            form:    f.form_name || ('Form #' + f.form_id),
+                            method:  f.method,
+                            from:    f.email_from || '—',
+                            problem: f.mismatch,
+                        });
+                    });
+                } catch(e) { rows.push({ site: s.site_name || s.site_url, error: 'Connessione fallita' }); }
+            }));
+            btnCheckEmail.textContent = '✉ Verifica email'; btnCheckEmail.disabled = false;
+
+            // Costruisce tabella risultati
+            const problems = rows.filter(r => r.problem);
+            const ok       = rows.filter(r => !r.problem && !r.error);
+            const errors   = rows.filter(r => r.error);
+            let html = `<div style="max-height:70vh;overflow-y:auto">`;
+            if (problems.length) {
+                html += `<p style="color:#b45309;font-weight:600;margin:0 0 8px">⚠️ ${problems.length} form con possibile ritardo (wp_mail + FROM dominio esterno)</p>`;
+                html += `<table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:16px"><thead><tr style="background:#fef3c7"><th style="padding:6px 8px;text-align:left">Sito</th><th style="padding:6px 8px;text-align:left">Form</th><th style="padding:6px 8px;text-align:left">FROM</th></tr></thead><tbody>`;
+                problems.forEach(r => { html += `<tr style="border-bottom:1px solid #f0f0f0"><td style="padding:5px 8px">${esc(r.site)}</td><td style="padding:5px 8px">${esc(r.form)}</td><td style="padding:5px 8px;color:#b45309">${esc(r.from)}</td></tr>`; });
+                html += `</tbody></table>`;
+            }
+            if (ok.length) {
+                html += `<p style="color:#166534;font-weight:600;margin:0 0 8px">✓ ${ok.length} form OK</p>`;
+            }
+            if (errors.length) {
+                html += `<p style="color:#666;margin:8px 0 4px;font-size:11px">Non raggiungibili: ${errors.map(r=>esc(r.site)).join(', ')}</p>`;
+            }
+            if (!problems.length && !errors.length) html += `<p style="color:#166534;font-weight:600">✓ Tutti i form sono configurati correttamente.</p>`;
+            html += `</div>`;
+            if2Modal(html, 'Verifica configurazione email');
         });
     }
 

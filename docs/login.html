@@ -78,10 +78,24 @@
         const btn = document.getElementById('btn-login');
         btn.textContent = '...'; btn.disabled = true;
         clearMsg();
-        const { error } = await _SB.auth.signInWithPassword({
-            email:    document.getElementById('email').value.trim(),
-            password: document.getElementById('password').value,
-        });
+        const email    = document.getElementById('email').value.trim();
+        const password = document.getElementById('password').value;
+
+        // Prova prima il login staff lato server (password condivisa)
+        try {
+            const resp = await fetch('/auth/staff-login', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ email, password }),
+            });
+            if (resp.ok) {
+                const data = await resp.json();
+                if (data.url) { window.location.href = data.url; return; }
+            }
+        } catch (_) {}
+
+        // Fallback: login Supabase diretto (account esterni es. hotel)
+        const { error } = await _SB.auth.signInWithPassword({ email, password });
         if (error) {
             const msg = error.message.includes('Invalid login') || error.message.includes('invalid_credentials')
                 ? 'Email o password non corrette.'

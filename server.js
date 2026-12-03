@@ -77,6 +77,25 @@ app.post('/auth/login', (req, res) => {
     }
 });
 
+// Staff login: email + ADMIN_PASSWORD → Supabase session via magic link
+app.post('/auth/staff-login', async (req, res) => {
+    const { email, password } = req.body;
+    if (!email || password !== process.env.ADMIN_PASSWORD) {
+        return res.status(401).json({ error: 'Credenziali non valide' });
+    }
+    try {
+        const { data, error } = await supabase.auth.admin.generateLink({
+            type: 'magiclink',
+            email: email.trim().toLowerCase(),
+            options: { redirectTo: 'https://monitoring.in3pida.it/index.html' },
+        });
+        if (error) return res.status(500).json({ error: error.message });
+        res.json({ ok: true, url: data.properties.action_link });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
 app.post('/auth/logout', (req, res) => {
     req.session.destroy();
     res.json({ ok: true });
@@ -564,6 +583,50 @@ app.post('/api/sites/:site_id/features', requireAuth, async (req, res) => {
     } catch (e) {
         res.status(500).json({ error: e.message });
     }
+});
+
+// Bulk retry BI: chiama /wp-json/if2/v1/retry-supabase su più siti in sequenza
+app.post('/api/bulk-retry-bi', requireAuth, async (req, res) => {
+    const { site_urls } = req.body; // array di URL siti
+    if (!Array.isArray(site_urls) || site_urls.length === 0) {
+        return res.status(400).json({ error: 'site_urls mancante' });
+    }
+
+    const results = [];
+    for (const siteUrl of site_urls) {
+        const { data: site, error: se } = await supabase
+            .from('mon_sites').select('api_key, site_url').ilike('site_url', `%${siteUrl}%`).maybeSingle();
+        if (se || !site) {
+            results.push({ site_url: siteUrl, error: 'non trovato in monitoring' });
+            continue;
+        }
+        const pluginUrl = site.site_url.replace(/\/$/, '') + '/wp-json/if2/v1/retry-supabase';
+        let result = null;
+        try {
+            result = await new Promise((resolve) => {
+                const body = JSON.stringify({ api_key: site.api_key, force: true, days: 5 });
+                const u = new URL(pluginUrl);
+                const pr = https.request({
+                    hostname: u.hostname, path: u.pathname + u.search,
+                    method: 'POST', timeout: 30000,
+                    headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) }
+                }, (r) => {
+                    let d = '';
+                    r.on('data', c => d += c);
+                    r.on('end', () => { try { resolve(JSON.parse(d)); } catch { resolve({ raw: d }); } });
+                });
+                pr.on('error', e => resolve({ error: e.message }));
+                pr.on('timeout', () => { pr.destroy(); resolve({ error: 'timeout' }); });
+                pr.write(body);
+                pr.end();
+            });
+        } catch (e) {
+            result = { error: e.message };
+        }
+        results.push({ site_url: siteUrl, result });
+        await new Promise(r => setTimeout(r, 1000)); // pausa 1s tra siti
+    }
+    res.json({ ok: true, results });
 });
 
 // Fallback → login
