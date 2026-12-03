@@ -1499,8 +1499,16 @@ async function deleteUser(id, name) {
 // (solo dopo il suo ok) e aggiorna lo stato. Tabelle: mon_richieste, mon_richieste_msg.
 let _ricSel = null;
 let _ricSig = '';
-// mentre la pagina Richieste è aperta controlla le risposte ogni 10 secondi
-setInterval(() => { if (currentView === 'richieste' && !document.hidden) loadRichieste(true); }, 10000);
+// mentre la pagina Richieste è aperta controlla ogni 3 secondi se c'è un messaggio nuovo
+// (query leggera sull'ultimo id; ricarica tutto solo se è cambiato)
+let _ricLastMsg = null;
+setInterval(async () => {
+    if (currentView !== 'richieste' || document.hidden) return;
+    const { data } = await _SB.from('mon_richieste_msg').select('id').order('id', { ascending: false }).limit(1);
+    const last = data && data[0] ? data[0].id : 0;
+    if (_ricLastMsg !== null && last !== _ricLastMsg) loadRichieste(true);
+    _ricLastMsg = last;
+}, 3000);
 const RIC_STATI = {
     nuova:     { label: 'In attesa di Mario', cls: 'ric-nuova' },
     in_corso:  { label: 'In lavorazione',     cls: 'ric-corso' },
