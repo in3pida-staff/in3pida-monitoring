@@ -73,6 +73,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (profile.role === 'admin') {
         document.getElementById('nav-users').style.display = '';
     }
+    if (canUseAI()) document.getElementById('nav-richieste').style.display = '';
 
     await loadLatest();
     loadPlugins();
@@ -1432,8 +1433,8 @@ function renderUsers(users) {
 function userRowHtml(u) {
     const initials = (u.full_name || u.email || '?').charAt(0).toUpperCase();
     const isSelf   = u.id === currentProfile?.id;
-    const roleCls  = u.role === 'admin' ? 'role-badge-admin' : 'role-badge-user';
-    const roleLabel = u.role === 'admin' ? 'Admin' : 'User';
+    const roleCls  = u.role === 'admin' ? 'role-badge-admin' : u.role === 'sviluppatore' ? 'role-badge-dev' : 'role-badge-user';
+    const roleLabel = u.role === 'admin' ? 'Admin' : u.role === 'sviluppatore' ? 'Sviluppatore' : 'User';
     return `<tr>
         <td>
             <div style="display:flex;align-items:center;gap:10px">
@@ -1518,14 +1519,18 @@ const RIC_STATI = {
     annullata: { label: 'Annullata',          cls: 'ric-annullata' },
 };
 
+// in3pida AI: solo amministratori e sviluppatori (anche il database lo impone)
+function canUseAI() { return ['admin', 'sviluppatore'].includes(currentProfile?.role); }
+
 async function updateRichiesteBadge() {
-    const b = document.getElementById('ric-badge'); if (!b) return;
+    const b = document.getElementById('ric-badge'); if (!b || !canUseAI()) return;
     const { count, error } = await _SB.from('mon_richieste').select('id', { count: 'exact', head: true }).eq('stato', 'domanda');
     if (error || !count) { b.style.display = 'none'; return; }
     b.textContent = count; b.style.display = '';
 }
 
 async function loadRichieste(silent = false) {
+    if (!canUseAI()) return;
     currentView = 'richieste'; showView('richieste'); setActiveNav('nav-richieste');
     setBreadcrumb([{ label: 'in3pida AI', active: true }]);
     setHero('in3pida AI', 'Richieste modifiche al plugin');

@@ -872,3 +872,4 @@ select.profile-input:focus, .profile-input select:focus { border-color: var(--ma
 .ric-tab:hover{background:var(--light)}
 .ric-tab.active{background:var(--dark);color:#fff}
 .ric-head-right{display:flex;align-items:center;gap:10px;flex-shrink:0}
+.role-badge-dev   { background: #fdf0f5; color: var(--magenta); }
