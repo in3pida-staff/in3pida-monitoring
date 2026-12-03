@@ -1459,6 +1459,12 @@ function openEditUser(id) {
     if (!u) return;
     document.getElementById('edit-user-id').value     = u.id;
     document.getElementById('edit-user-name').value   = u.full_name || '';
+    // l'opzione Sviluppatore la aggiunge il JS: non dipende dalla copia di index.html in cache
+    const roleSel = document.getElementById('edit-user-role');
+    if (!roleSel.querySelector('option[value="sviluppatore"]')) {
+        const o = document.createElement('option'); o.value = 'sviluppatore'; o.textContent = 'Sviluppatore';
+        roleSel.insertBefore(o, roleSel.options[1] || null);
+    }
     document.getElementById('edit-user-role').value   = u.role;
     document.getElementById('edit-user-error').style.display = 'none';
     document.getElementById('edit-user-overlay').style.display = 'flex';
