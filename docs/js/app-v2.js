@@ -1467,6 +1467,49 @@ function openEditUser(id) {
     }
     document.getElementById('edit-user-role').value   = u.role;
     document.getElementById('edit-user-error').style.display = 'none';
+
+    // foto dell'utente (creata dal JS, stessa logica: niente dipendenza da index.html in cache)
+    let newAvatar; // undefined = invariata, null = rimossa, stringa = nuova
+    let photoBox = document.getElementById('edit-user-photo');
+    if (!photoBox) {
+        photoBox = document.createElement('div');
+        photoBox.id = 'edit-user-photo';
+        photoBox.className = 'profile-avatar-section';
+        photoBox.innerHTML = `<div class="profile-avatar-preview" id="edit-user-avatar"></div>
+            <label class="btn-upload" for="edit-user-avatar-input">Cambia foto</label>
+            <input type="file" id="edit-user-avatar-input" accept="image/*" style="display:none">
+            <button type="button" id="edit-user-avatar-remove" class="btn-link" style="background:none;border:0;color:var(--grey);font-size:12px;font-weight:600;cursor:pointer">Rimuovi foto</button>`;
+        const body = document.querySelector('#edit-user-overlay .info-card-body');
+        body.insertBefore(photoBox, body.querySelector('.profile-field'));
+    }
+    const showAvatar = src => {
+        const el = document.getElementById('edit-user-avatar');
+        if (src) el.innerHTML = `<img src="${esc(src)}" alt="" style="width:100%;height:100%;border-radius:50%;object-fit:cover">`;
+        else el.textContent = (u.full_name || u.email || '?').charAt(0).toUpperCase();
+        document.getElementById('edit-user-avatar-remove').style.display = src ? '' : 'none';
+    };
+    showAvatar(u.avatar_url);
+    const fileIn = document.getElementById('edit-user-avatar-input');
+    fileIn.value = '';
+    fileIn.onchange = e => {
+        const file = e.target.files[0]; if (!file) return;
+        const reader = new FileReader();
+        reader.onload = ev => {
+            const img = new Image();
+            img.onload = () => {
+                // ritaglio quadrato centrale, 120×120
+                const side = Math.min(img.width, img.height);
+                const canvas = document.createElement('canvas');
+                canvas.width = 120; canvas.height = 120;
+                canvas.getContext('2d').drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 120, 120);
+                newAvatar = canvas.toDataURL('image/jpeg', 0.85);
+                showAvatar(newAvatar);
+            };
+            img.src = ev.target.result;
+        };
+        reader.readAsDataURL(file);
+    };
+    document.getElementById('edit-user-avatar-remove').onclick = () => { newAvatar = null; showAvatar(null); };
     document.getElementById('edit-user-overlay').style.display = 'flex';
 
     const saveBtn = document.getElementById('btn-save-user');
@@ -1474,7 +1517,12 @@ function openEditUser(id) {
         const name = document.getElementById('edit-user-name').value.trim();
         const role = document.getElementById('edit-user-role').value;
         saveBtn.textContent = '...'; saveBtn.disabled = true;
-        const { error } = await _SB.from('mon_profiles').update({ full_name: name, role }).eq('id', u.id);
+        const upd = { full_name: name, role };
+        if (newAvatar !== undefined) upd.avatar_url = newAvatar;
+        const { error } = await _SB.from('mon_profiles').update(upd).eq('id', u.id);
+        if (!error && u.id === currentProfile?.id && newAvatar !== undefined) {
+            currentProfile = { ...currentProfile, avatar_url: newAvatar }; applyProfile(currentProfile);
+        }
         saveBtn.textContent = 'Salva'; saveBtn.disabled = false;
         if (error) {
             const errEl = document.getElementById('edit-user-error');
