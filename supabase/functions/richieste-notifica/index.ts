@@ -3,6 +3,7 @@
 // Manda l'email una sola volta per conversazione (notificata_at). I link portano alla pagina di
 // approvazione del monitoring, che richiede il login da Admin: l'email da sola non approva niente.
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
+import { SMTPClient } from 'https://deno.land/x/denomailer@1.6.0/mod.ts';
 
 const CORS = {
   'Access-Control-Allow-Origin': 'https://monitoring.in3pida.it',
@@ -53,17 +54,28 @@ Deno.serve(async (req) => {
     <p style="font-size:12px;color:#7a7a96">Conversazione #${r.id}. Per approvare serve essere entrati nel monitoring come Admin.</p>
   </div>`;
 
-  const res = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${Deno.env.get('RESEND_API_KEY')}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      from: Deno.env.get('NOTIFY_FROM') || 'in3pida AI <onboarding@resend.dev>',
-      to: [Deno.env.get('NOTIFY_TO') || 'mario@in3pida.it'],
+  // invio dalla casella info@in3pida.com (Gmail, porta 465 SSL). Credenziali solo nei segreti della funzione.
+  try {
+    const smtp = new SMTPClient({
+      connection: {
+        hostname: Deno.env.get('SMTP_HOST') || 'smtp.gmail.com',
+        port: Number(Deno.env.get('SMTP_PORT') || 465),
+        tls: true,
+        auth: { username: Deno.env.get('SMTP_USER')!, password: Deno.env.get('SMTP_PASS')! },
+      },
+    });
+    await smtp.send({
+      from: `in3pida AI <${Deno.env.get('SMTP_USER')}>`,
+      to: Deno.env.get('NOTIFY_TO') || 'mario@in3pida.it',
       subject: `in3pida AI — ${chi}: ${r.titolo}`.slice(0, 150),
+      content: `${chi} chiede: ${testo}\n\nApprova: ${link(1)}\nRifiuta: ${link(0)}`,
       html,
-    }),
-  });
-  if (!res.ok) return json({ error: 'email', detail: (await res.text()).slice(0, 300) }, 502);
+    });
+    await smtp.close();
+  } catch (_e) {
+    // niente dettagli nella risposta: potrebbero contenere informazioni sul server di posta
+    return json({ error: 'email' }, 502);
+  }
 
   await admin.from('mon_richieste').update({ notificata_at: new Date().toISOString() }).eq('id', id);
   return json({ ok: true });
