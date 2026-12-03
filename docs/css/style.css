@@ -881,3 +881,5 @@ select.profile-input:focus, .profile-input select:focus { border-color: var(--ma
 .ric-rules-list{margin:6px 0 4px 20px;padding:0;font-size:13.5px;line-height:1.55;color:var(--dark)}
 .ric-rules-list li{margin:6px 0}
 .ric-rules-list li::marker{color:var(--magenta);font-weight:700}
+.ric-approve{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:0;padding:12px 24px;background:#fff7ed;border-top:1px solid var(--border);font-size:13px;font-weight:600;color:#92400e}
+.ric-approve-btns{display:flex;gap:8px}

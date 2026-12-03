@@ -327,7 +327,29 @@ async function refresh() {
 // (campagne spente, poco traffico) è normale. I siti dal plugin 2.2.445 mandano l'evento
 // 'form_traffic' con le visualizzazioni del form; i più vecchi usano una soglia proporzionata
 // al ritmo abituale dell'hotel.
-async function fetchFormTraffic() {
+// Cache di 5 minuti per le letture pesanti (eventi 30 giorni, traffico form): il refresh automatico
+// ogni 60 secondi non deve rileggere ogni volta migliaia di righe (limite Disk IO di Supabase).
+const _monCache = {};
+function cached(key, ttlMs, fn) {
+    const c = _monCache[key];
+    if (c && Date.now() - c.t < ttlMs) return c.p;
+    const p = fn().catch(e => { delete _monCache[key]; throw e; });
+    _monCache[key] = { t: Date.now(), p };
+    return p;
+}
+function fetchSubmitEvents30() {
+    return cached('ev30', 5 * 60000, async () => {
+        const fromTs = new Date(Date.now() - 30 * 86400000).toISOString();
+        const base = () => _SBq.from('mon_events').select('site_id, created_at').eq('event_type','form_submitted').gte('created_at', fromTs).order('created_at',{ascending:true});
+        const { count } = await _SBq.from('mon_events').select('site_id', { count: 'exact', head: true }).eq('event_type','form_submitted').gte('created_at', fromTs);
+        const pages = Math.max(1, Math.ceil((count || 0) / 1000));
+        const res = await Promise.all(Array.from({ length: pages }, (_, i) => base().range(i * 1000, i * 1000 + 999)));
+        return res.flatMap(r => r.data || []);
+    });
+}
+
+function fetchFormTraffic() { return cached('traffic', 10 * 60000, _fetchFormTraffic); }
+async function _fetchFormTraffic() {
     const fromTs = new Date(Date.now() - 30 * 3600000).toISOString();
     const base = () => _SBq.from('mon_events').select('site_id, created_at, payload').eq('event_type', 'form_traffic').gte('created_at', fromTs).order('created_at', { ascending: false });
     const { count } = await _SBq.from('mon_events').select('site_id', { count: 'exact', head: true }).eq('event_type', 'form_traffic').gte('created_at', fromTs);
@@ -389,19 +411,7 @@ async function loadPlugins(silent = false) {
     const err = r1.error || r2.error;
     if (err) { el.innerHTML = `<div class="empty-state"><div class="empty-icon">⚠️</div><div class="empty-title">Errore Supabase</div><div class="empty-sub" style="color:red;font-size:12px;max-width:600px;margin:0 auto">${esc(err.message || JSON.stringify(err))}</div></div>`; return; }
     const sites = r1.data; const errStats = r2.data;
-    const eventsAll = await (async () => {
-        // Prima era paginazione OFFSET sequenziale (18 richieste in fila che rallentavano man mano che gli
-        // eventi crescono → la dashboard "girava a vuoto"). Ora: conto le righe e scarico TUTTE le pagine
-        // IN PARALLELO, così il tempo totale ≈ la pagina più lenta, non la somma. Dati finali identici.
-        const pageSize = 1000, fromTs = thirtyAgo.toISOString();
-        const base = () => _SBq.from('mon_events').select('site_id, created_at').eq('event_type','form_submitted').gte('created_at', fromTs).order('created_at',{ascending:true});
-        const { count } = await _SBq.from('mon_events').select('site_id', { count: 'exact', head: true }).eq('event_type','form_submitted').gte('created_at', fromTs);
-        const pages = Math.max(1, Math.ceil((count || 0) / pageSize));
-        const results = await Promise.all(
-            Array.from({ length: pages }, (_, i) => base().range(i * pageSize, i * pageSize + pageSize - 1))
-        );
-        return results.flatMap(r => r.data || []);
-    })();
+    const eventsAll = await fetchSubmitEvents30().catch(() => []);
     updateLatestVersions(sites);
 
     const sitesWithErrors = new Set((errStats || [])
@@ -573,14 +583,7 @@ async function loadErrors(silent = false) {
     const [{ data: errStats }, { data: allSites }, { data: ev30 }] = await Promise.all([
         _SBq.from('mon_integration_stats').select('site_id, integration, error_message, created_at').eq('status','error').gte('created_at', yesterday.toISOString()).order('created_at',{ascending:false}),
         _SBq.from('mon_sites').select('*'),
-        (async () => {
-            const fromTs = thirtyAgo.toISOString();
-            const base = () => _SBq.from('mon_events').select('site_id, created_at').eq('event_type','form_submitted').gte('created_at', fromTs).order('created_at',{ascending:false});
-            const { count } = await _SBq.from('mon_events').select('site_id', { count: 'exact', head: true }).eq('event_type','form_submitted').gte('created_at', fromTs);
-            const pages = Math.max(1, Math.ceil((count || 0) / 1000));
-            const res = await Promise.all(Array.from({ length: pages }, (_, i) => base().range(i * 1000, i * 1000 + 999)));
-            return { data: res.flatMap(r => r.data || []) };
-        })()
+        fetchSubmitEvents30().then(data => ({ data })).catch(() => ({ data: [] }))
     ]);
     const traffic = await fetchFormTraffic().catch(() => ({}));
     const siteMap = {}; (allSites||[]).forEach(s => { siteMap[s.site_id] = s; });
@@ -1570,9 +1573,11 @@ function openEditUser(id) {
         const name = document.getElementById('edit-user-name').value.trim();
         const role = document.getElementById('edit-user-role').value;
         saveBtn.textContent = '...'; saveBtn.disabled = true;
-        const upd = { full_name: name, role };
+        const upd = { full_name: name };
         if (newAvatar !== undefined) upd.avatar_url = newAvatar;
-        const { error } = await _SB.from('mon_profiles').update(upd).eq('id', u.id);
+        let { error } = await _SB.from('mon_profiles').update(upd).eq('id', u.id);
+        // il ruolo si cambia solo con la funzione sicura (il database controlla che chi la usa sia Admin)
+        if (!error && role !== u.role) ({ error } = await _SB.rpc('mon_set_role', { p_id: u.id, p_role: role }));
         if (!error && u.id === currentProfile?.id && newAvatar !== undefined) {
             currentProfile = { ...currentProfile, avatar_url: newAvatar }; applyProfile(currentProfile);
         }
@@ -1608,7 +1613,7 @@ async function deleteUser(id, name) {
 let _ricSel = null;
 let _ricSig = '';
 let _ricTab = 'attive';
-// mentre la pagina Richieste è aperta controlla ogni 3 secondi se c'è un messaggio nuovo
+// mentre la pagina Richieste è aperta controlla ogni 15 secondi se c'è un messaggio nuovo
 // (query leggera sull'ultimo id; ricarica tutto solo se è cambiato)
 let _ricLastMsg = null;
 setInterval(async () => {
@@ -1617,7 +1622,7 @@ setInterval(async () => {
     const last = data && data[0] ? data[0].id : 0;
     if (_ricLastMsg !== null && last !== _ricLastMsg) loadRichieste(true);
     _ricLastMsg = last;
-}, 3000);
+}, 15000);
 const RIC_STATI = {
     nuova:     { label: 'Ricevuta',           cls: 'ric-nuova' },
     in_corso:  { label: 'In lavorazione',     cls: 'ric-corso' },
@@ -1645,14 +1650,14 @@ async function loadRichieste(silent = false) {
     if (!silent) el.innerHTML = loadingHtml();
 
     const [r1, r2] = await Promise.all([
-        _SB.from('mon_richieste').select('*').order('updated_at', { ascending: false }).limit(200),
+        _SB.from('mon_richieste').select('id, created_at, updated_at, autore_email, autore_nome, titolo, stato, versione, archiviata, approvata').order('updated_at', { ascending: false }).limit(200),
         _SB.from('mon_richieste_msg').select('*').order('created_at', { ascending: true }).limit(2000),
     ]);
     if (r1.error || r2.error) {
         if (!silent) el.innerHTML = emptyHtml('Pagina non ancora attiva', 'Manca la tabella delle richieste nel database: va creata una volta dal SQL Editor (file security/richieste-modifiche.sql).');
         return;
     }
-    const sig = JSON.stringify([r1.data.map(r => [r.id, r.stato, r.updated_at, r.archiviata]), r2.data.length]);
+    const sig = JSON.stringify([r1.data.map(r => [r.id, r.stato, r.updated_at, r.archiviata, r.approvata]), r2.data.length]);
     if (silent && sig === _ricSig) return;
     _ricSig = sig;
     renderRichieste(r1.data, r2.data);
@@ -1710,6 +1715,10 @@ function renderRichieste(all, msgs) {
                     <div><div class="card-title">${esc(sel.titolo)}</div><div class="ric-sub">#${sel.id} · aperta da ${esc(sel.autore_nome || sel.autore_email)} il ${fmtDate(sel.created_at)}${sel.versione ? ` · <strong>versione ${esc(sel.versione)}</strong>` : ''}</div></div>
                     <div class="ric-head-right">${pill(sel.stato)}<button type="button" class="btn-ping" id="ric-archive">${sel.archiviata ? 'Ripristina' : 'Archivia'}</button></div>
                 </div>
+                ${currentProfile?.role === 'admin' && !sel.approvata && sel.stato !== 'annullata' ? `<div class="ric-approve">
+                    <span>Questa conversazione non è ancora approvata.</span>
+                    <span class="ric-approve-btns"><button type="button" class="btn-update" id="ric-approve-yes">Approva</button><button type="button" class="btn-ping" id="ric-approve-no">Rifiuta</button></span>
+                </div>` : ''}
                 <div class="ric-msgs">${thread.map(m => `
                     <div class="ric-msg ${m.autore === 'claude' ? 'from-claude' : 'from-staff'}">
                         <div class="ric-msg-head"><strong>${esc(who(m))}</strong><span>${fmtTime(m.created_at)}</span></div>
@@ -1739,6 +1748,13 @@ function renderRichieste(all, msgs) {
         _ricTab = b.dataset.tab; _ricSel = null;
         renderRichieste(all, msgs);
     }));
+    const decide = async approva => {
+        const { error } = await _SB.rpc('mon_richiesta_decidi', { p_id: sel.id, p_approva: approva });
+        if (error) { if2Modal('Operazione non riuscita: ' + error.message); return; }
+        _ricSig = ''; await loadRichieste(true);
+    };
+    const ay = document.getElementById('ric-approve-yes'); if (ay) ay.addEventListener('click', () => decide(true));
+    const an = document.getElementById('ric-approve-no'); if (an) an.addEventListener('click', () => decide(false));
     const ab = document.getElementById('ric-archive');
     if (ab) ab.addEventListener('click', async () => {
         ab.disabled = true;
@@ -1829,6 +1845,7 @@ async function sendRichiesta() {
     if (!error) {
         const r = await _SB.from('mon_richieste_msg').insert({ richiesta_id: data.id, autore: a.email, autore_nome: a.nome, testo });
         if (r.error) { btn.disabled = false; btn.textContent = 'Invia richiesta'; if2Modal('Richiesta creata, ma il testo non è stato salvato: ' + r.error.message); return; }
+        _ricNotify(data.id);
         ta.value = ''; _ricSel = data.id; _ricSig = '';
         await loadRichieste(true);
         return;
@@ -1845,6 +1862,12 @@ async function sendRichiestaMsg(id) {
     const a = await _ricAuthor();
     const { error } = await _SB.from('mon_richieste_msg').insert({ richiesta_id: id, autore: a.email, autore_nome: a.nome, testo });
     if (error) { btn.disabled = false; btn.textContent = 'Invia'; if2Modal('Invio non riuscito: ' + error.message); return; }
+    _ricNotify(id);
     ta.value = ''; _ricSig = '';
     await loadRichieste(true);
+}
+
+// avvisa l'amministratore se la conversazione va approvata (la funzione decide se serve)
+function _ricNotify(id) {
+    try { _SB.functions.invoke('richieste-notifica', { body: { id } }).catch(() => {}); } catch (e) {}
 }
