@@ -341,6 +341,17 @@ function cached(key, ttlMs, fn) {
 }
 function fetchSubmitEvents30() {
     return cached('ev30', 5 * 60000, async () => {
+        // Veloce: il database riassume per sito e giorno (1 chiamata invece di ~13). Le righe vengono
+        // ricostruite come prima (una per richiesta, l'ultima del giorno con l'ora vera) così il resto non cambia.
+        const fast = await _SB.rpc('mon_submit_30g');
+        if (!fast.error && Array.isArray(fast.data)) {
+            const out = [];
+            fast.data.forEach(([site_id, day, n, last]) => {
+                for (let i = 1; i < n; i++) out.push({ site_id, created_at: day + 'T12:00:00Z' });
+                out.push({ site_id, created_at: last });
+            });
+            return out.sort((a, b) => a.created_at < b.created_at ? -1 : 1);
+        }
         const fromTs = new Date(Date.now() - 30 * 86400000).toISOString();
         const base = () => _SBq.from('mon_events').select('site_id, created_at').eq('event_type','form_submitted').gte('created_at', fromTs).order('created_at',{ascending:true});
         const { count } = await _SBq.from('mon_events').select('site_id', { count: 'exact', head: true }).eq('event_type','form_submitted').gte('created_at', fromTs);
@@ -352,6 +363,8 @@ function fetchSubmitEvents30() {
 
 function fetchFormTraffic() { return cached('traffic', 10 * 60000, _fetchFormTraffic); }
 async function _fetchFormTraffic() {
+    const fast = await _SB.rpc('mon_traffico_ultimo');
+    if (!fast.error && fast.data && typeof fast.data === 'object') return fast.data;
     const fromTs = new Date(Date.now() - 30 * 3600000).toISOString();
     const base = () => _SBq.from('mon_events').select('site_id, created_at, payload').eq('event_type', 'form_traffic').gte('created_at', fromTs).order('created_at', { ascending: false });
     const { count } = await _SBq.from('mon_events').select('site_id', { count: 'exact', head: true }).eq('event_type', 'form_traffic').gte('created_at', fromTs);
