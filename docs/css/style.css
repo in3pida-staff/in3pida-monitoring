@@ -895,3 +895,9 @@ select.profile-input:focus, .profile-input select:focus { border-color: var(--ma
 .dom-a .ric-msg-text{font-size:13.5px;line-height:1.55}
 .dom-wait{font-size:13px;color:var(--grey)}
 .dom-dev{font-size:12.5px;color:var(--grey-text);display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.dom-tabs-card{margin-bottom:12px}
+.dom-arch-btn{margin-left:10px;padding:3px 10px;font-size:11px}
+.dom-typing{display:inline-flex;gap:3px;margin-right:8px;vertical-align:middle}
+.dom-typing i{width:6px;height:6px;border-radius:50%;background:var(--magenta,#d82d6b);opacity:.3;animation:domTyping 1.2s infinite}
+.dom-typing i:nth-child(2){animation-delay:.2s}.dom-typing i:nth-child(3){animation-delay:.4s}
+@keyframes domTyping{0%,80%,100%{opacity:.3}40%{opacity:1}}

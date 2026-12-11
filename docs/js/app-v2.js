@@ -1899,6 +1899,8 @@ function _ricNotify(id) {
 // "Oggi non si può": in quel caso con un clic la domanda diventa una richiesta di sviluppo, che
 // arriva in in3pida AI → "Richieste di sviluppo dello staff". Tabella: mon_domande.
 let _domSig = '';
+let _domTab = 'attive';
+let _domWaiting = false;
 const DOM_ESITI = {
     si: { label: 'Sì, si può già fare', cls: 'ric-fatta' },
     no: { label: 'Oggi non si può',     cls: 'ric-domanda' },
@@ -1921,7 +1923,11 @@ function _domEnsureUi() {
     }
 }
 
-setInterval(() => { if (currentView === 'domande' && !document.hidden) loadDomande(true); }, 15000);
+// ogni 3 secondi se c'è una domanda in attesa di risposta, altrimenti ogni 15
+setInterval(() => {
+    if (currentView !== 'domande' || document.hidden) return;
+    if (_domWaiting || (Date.now() % 15000) < 3000) loadDomande(true);
+}, 3000);
 
 async function loadDomande(silent = false) {
     if (!silent) _ricCheckLive();
@@ -1940,13 +1946,16 @@ async function loadDomande(silent = false) {
     const ids = r1.data.map(d => d.richiesta_id).filter(Boolean);
     const r2 = ids.length ? await _SB.from('mon_richieste').select('id, stato, versione').in('id', ids) : { data: [] };
     const ric = {}; (r2.data || []).forEach(r => { ric[r.id] = r; });
-    const sig = JSON.stringify([r1.data.map(d => [d.id, d.esito, d.richiesta_id]), r2.data]);
+    _domWaiting = r1.data.some(d => !d.esito);
+    const sig = JSON.stringify([r1.data.map(d => [d.id, d.esito, d.richiesta_id, d.archiviata]), r2.data, _domTab]);
     if (silent && sig === _domSig) return;
     _domSig = sig;
     renderDomande(r1.data, ric);
 }
 
-function renderDomande(list, ric) {
+function renderDomande(all, ric) {
+    const nArch = all.filter(d => d.archiviata).length;
+    const list = all.filter(d => _domTab === 'archiviate' ? d.archiviata : !d.archiviata);
     const el = document.getElementById('domande-container');
     const draft = document.getElementById('dom-new-text')?.value || '';
     const fmtTime = d => new Date(d).toLocaleString('it-IT', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -1955,14 +1964,14 @@ function renderDomande(list, ric) {
         const r = d.richiesta_id ? ric[d.richiesta_id] : null;
         const rs = r ? (RIC_STATI[r.stato] || { label: r.stato, cls: '' }) : null;
         return `<div class="card dom-item">
-            <div class="dom-q"><strong>${esc(d.testo).replace(/\n/g, '<br>')}</strong><span class="dom-time">${fmtTime(d.created_at)}</span></div>
+            <div class="dom-q"><strong>${esc(d.testo).replace(/\n/g, '<br>')}</strong><span class="dom-time">${fmtTime(d.created_at)}${d.esito ? `<button type="button" class="btn-ping dom-arch-btn" data-id="${d.id}" data-a="${d.archiviata ? 0 : 1}">${d.archiviata ? 'Ripristina' : 'Archivia'}</button>` : ''}</span></div>
             ${e ? `<div class="dom-a">
                 <span class="ric-pill ${e.cls}">${esc(e.label)}</span>
                 <div class="ric-msg-text">${esc(d.risposta || '').replace(/\n/g, '<br>')}</div>
                 ${d.esito === 'no' ? (d.richiesta_id
                     ? `<div class="dom-dev">Richiesta di sviluppo inviata · <span class="ric-pill ${rs ? rs.cls : ''}">${esc(rs ? rs.label : 'Ricevuta')}</span>${r && r.versione && r.stato === 'fatta' ? ` · versione <strong>${esc(r.versione)}</strong>` : ''}</div>`
                     : `<div class="dom-dev"><button class="btn-update dom-dev-btn" type="button" data-id="${d.id}">Invia richiesta di sviluppo</button></div>`) : ''}
-            </div>` : `<div class="dom-a dom-wait">In attesa di risposta…</div>`}
+            </div>` : `<div class="dom-a dom-wait"><span class="dom-typing"><i></i><i></i><i></i></span>in3pida AI sta scrivendo…</div>`}
         </div>`;
     };
     el.innerHTML = `
@@ -1978,11 +1987,25 @@ function renderDomande(list, ric) {
             </div>
         </div>
         <div class="ric-col">
-            ${list.length ? list.map(item).join('') : `<div class="card"><div class="ric-empty">Le tue domande e le risposte compariranno qui.</div></div>`}
+            <div class="card dom-tabs-card"><div class="card-header ric-tabs">
+                <button type="button" class="ric-tab${_domTab === 'attive' ? ' active' : ''}" data-tab="attive">Attive (${all.length - nArch})</button>
+                <button type="button" class="ric-tab${_domTab === 'archiviate' ? ' active' : ''}" data-tab="archiviate">Archiviate (${nArch})</button>
+            </div></div>
+            ${list.length ? list.map(item).join('') : `<div class="card"><div class="ric-empty">${_domTab === 'archiviate' ? 'Nessuna domanda archiviata.' : 'Le tue domande e le risposte compariranno qui.'}</div></div>`}
         </div>
     </div>`;
     document.getElementById('dom-new-text').value = draft;
     document.getElementById('dom-send').addEventListener('click', sendDomanda);
+    el.querySelectorAll('.ric-tab').forEach(b => b.addEventListener('click', () => {
+        if (_domTab === b.dataset.tab) return;
+        _domTab = b.dataset.tab; renderDomande(all, ric);
+    }));
+    el.querySelectorAll('.dom-arch-btn').forEach(b => b.addEventListener('click', async () => {
+        b.disabled = true;
+        const { error } = await _SB.from('mon_domande').update({ archiviata: b.dataset.a === '1' }).eq('id', Number(b.dataset.id));
+        if (error) { b.disabled = false; if2Modal('Archiviazione non riuscita: ' + error.message); return; }
+        _domSig = ''; await loadDomande(true);
+    }));
     el.querySelectorAll('.dom-dev-btn').forEach(b => b.addEventListener('click', () => domandaASviluppo(Number(b.dataset.id), b)));
 }
 
@@ -1994,7 +2017,7 @@ async function sendDomanda() {
     const a = await _ricAuthor();
     const { error } = await _SB.from('mon_domande').insert({ autore_email: a.email, autore_nome: a.nome, testo });
     if (error) { btn.disabled = false; btn.textContent = 'Chiedi'; if2Modal('Invio non riuscito: ' + error.message); return; }
-    ta.value = ''; _domSig = '';
+    ta.value = ''; _domSig = ''; _domTab = 'attive';
     await loadDomande(true);
 }
 
