@@ -74,6 +74,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         document.getElementById('nav-users').style.display = '';
     }
     if (canUseAI()) document.getElementById('nav-richieste').style.display = '';
+    _domEnsureUi();
 
     await loadLatest();
     loadPlugins();
@@ -319,6 +320,7 @@ async function refresh() {
     else if (currentView === 'site'   && currentSite)   loadSiteDetail(currentSite, true);
     else if (currentView === 'errors')               loadErrors(true);
     else if (currentView === 'richieste')            loadRichieste(true);
+    else if (currentView === 'domande')              loadDomande(true);
     updateRichiesteBadge();
 }
 
@@ -1405,7 +1407,7 @@ function logRowHtml(log) {
 }
 
 // ─── UI HELPERS ───────────────────────────────────────────────────────────────
-function showView(view) { ['plugins','sites','site','errors','users','richieste'].forEach(v => document.getElementById(`view-${v}`).style.display = v===view?'':'none'); }
+function showView(view) { ['plugins','sites','site','errors','users','richieste','domande'].forEach(v => { const e = document.getElementById(`view-${v}`); if (e) e.style.display = v===view?'':'none'; }); }
 function setHero(label, title, stats) {
     document.getElementById('hero-label').textContent = label;
     document.getElementById('hero-title').textContent = title;
@@ -1628,9 +1630,9 @@ async function _ricCheckLive() {
         const d = await r.json();
         _ricLive = !!d.ts && (Date.now() - new Date(d.ts).getTime()) < 3 * 60000;
     } catch (e) { _ricLive = false; }
-    const el = document.getElementById('ric-speed'); if (el) el.innerHTML = _ricSpeedHtml();
+    ['ric-speed', 'dom-speed'].forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = _ricSpeedHtml(); });
 }
-setInterval(() => { if (currentView === 'richieste' && !document.hidden) _ricCheckLive(); }, 30000);
+setInterval(() => { if ((currentView === 'richieste' || currentView === 'domande') && !document.hidden) _ricCheckLive(); }, 30000);
 setInterval(async () => {
     if (currentView !== 'richieste' || document.hidden) return;
     const { data } = await _SB.from('mon_richieste_msg').select('id').order('id', { ascending: false }).limit(1);
@@ -1666,7 +1668,7 @@ async function loadRichieste(silent = false) {
     if (!silent) el.innerHTML = loadingHtml();
 
     const [r1, r2] = await Promise.all([
-        _SB.from('mon_richieste').select('id, created_at, updated_at, autore_email, autore_nome, titolo, stato, versione, archiviata, approvata').order('updated_at', { ascending: false }).limit(200),
+        _SB.from('mon_richieste').select('id, created_at, updated_at, autore_email, autore_nome, titolo, stato, versione, archiviata, approvata, origine').order('updated_at', { ascending: false }).limit(200),
         _SB.from('mon_richieste_msg').select('*').order('created_at', { ascending: true }).limit(2000),
     ]);
     if (r1.error || r2.error) {
@@ -1681,7 +1683,10 @@ async function loadRichieste(silent = false) {
 
 function renderRichieste(all, msgs) {
     const nArch = all.filter(r => r.archiviata).length;
-    const list = all.filter(r => _ricTab === 'archiviate' ? r.archiviata : !r.archiviata);
+    const isStaff = r => r.origine === 'staff';
+    const nStaff = all.filter(r => !r.archiviata && isStaff(r)).length;
+    const list = all.filter(r => _ricTab === 'archiviate' ? r.archiviata
+        : _ricTab === 'staff' ? (!r.archiviata && isStaff(r)) : (!r.archiviata && !isStaff(r)));
     const el = document.getElementById('richieste-container');
     // conserva quello che l'utente sta scrivendo
     const draftNew = document.getElementById('ric-new-text')?.value || '';
@@ -1715,14 +1720,15 @@ function renderRichieste(all, msgs) {
             </div>
             <div class="card">
                 <div class="card-header ric-tabs">
-                    <button type="button" class="ric-tab${_ricTab === 'attive' ? ' active' : ''}" data-tab="attive">Attive (${all.length - nArch})</button>
+                    <button type="button" class="ric-tab${_ricTab === 'attive' ? ' active' : ''}" data-tab="attive">Attive (${all.length - nArch - nStaff})</button>
+                    <button type="button" class="ric-tab${_ricTab === 'staff' ? ' active' : ''}" data-tab="staff">Richieste di sviluppo dello staff (${nStaff})</button>
                     <button type="button" class="ric-tab${_ricTab === 'archiviate' ? ' active' : ''}" data-tab="archiviate">Archiviate (${nArch})</button>
                 </div>
                 ${list.length ? `<div class="ric-list">${list.map(r => `
                     <button class="ric-item${r.id === _ricSel ? ' active' : ''}" data-id="${r.id}" type="button">
                         <span class="ric-item-title">${esc(r.titolo)}</span>
                         <span class="ric-item-meta">${pill(r.stato)}<span>${esc(r.autore_nome || String(r.autore_email).split('@')[0])} · ${timeAgo(r.updated_at)}</span></span>
-                    </button>`).join('')}</div>` : `<div class="ric-empty">${_ricTab === 'archiviate' ? 'Nessuna conversazione archiviata.' : 'Nessuna richiesta aperta.'}</div>`}
+                    </button>`).join('')}</div>` : `<div class="ric-empty">${_ricTab === 'archiviate' ? 'Nessuna conversazione archiviata.' : _ricTab === 'staff' ? 'Nessuna richiesta di sviluppo dallo staff.' : 'Nessuna richiesta aperta.'}</div>`}
             </div>
         </div>
         <div class="ric-col">
@@ -1815,7 +1821,7 @@ const RIC_REGOLE = [
         'Lo zip del plugin non deve contenere file privati: lo script di rilascio si blocca se li trova.',
         'Nell\'archivio delle richieste non vanno dati personali: niente nome, email o telefono.',
         'I database del monitoring e dell\'archivio richieste hanno regole di sicurezza attive: non si modificano senza concordarlo.',
-        'I dati del monitoring li vedono solo gli account con email @in3pida.it. in3pida AI la usano solo Sviluppatori e Admin.',
+        'I dati del monitoring li vedono solo gli account con email @in3pida.it. in3pida AI la usano solo Sviluppatori e Admin; la pagina Chiedi la usa tutto lo staff.',
     ]},
     { t: 'Modalità di lavoro', r: [
         'Chi sviluppa il plugin con l\'intelligenza artificiale lo fa solo da in3pida AI. Le modifiche si possono fare anche a mano, seguendo la guida.',
@@ -1886,4 +1892,117 @@ async function sendRichiestaMsg(id) {
 // avvisa l'amministratore se la conversazione va approvata (la funzione decide se serve)
 function _ricNotify(id) {
     try { _SB.functions.invoke('richieste-notifica', { body: { id } }).catch(() => {}); } catch (e) {}
+}
+
+// ─── VISTA "CHIEDI" (tutto lo staff) ──────────────────────────────────────────
+// Lo staff chiede se il form sa già fare una cosa. in3pida AI risponde "Sì, si fa così" oppure
+// "Oggi non si può": in quel caso con un clic la domanda diventa una richiesta di sviluppo, che
+// arriva in in3pida AI → "Richieste di sviluppo dello staff". Tabella: mon_domande.
+let _domSig = '';
+const DOM_ESITI = {
+    si: { label: 'Sì, si può già fare', cls: 'ric-fatta' },
+    no: { label: 'Oggi non si può',     cls: 'ric-domanda' },
+};
+
+// voce di menu e contenitore creati dal JS (index.html resta in cache qualche minuto)
+function _domEnsureUi() {
+    if (!document.getElementById('nav-domande')) {
+        const b = document.createElement('button');
+        b.className = 'nav-item'; b.id = 'nav-domande'; b.type = 'button'; b.textContent = 'Chiedi';
+        const ref = document.getElementById('nav-richieste');
+        ref.parentNode.insertBefore(b, ref);
+        b.addEventListener('click', () => loadDomande());
+    }
+    if (!document.getElementById('view-domande')) {
+        const v = document.createElement('div');
+        v.id = 'view-domande'; v.style.display = 'none';
+        v.innerHTML = '<div id="domande-container"></div>';
+        document.getElementById('view-richieste').after(v);
+    }
+}
+
+setInterval(() => { if (currentView === 'domande' && !document.hidden) loadDomande(true); }, 15000);
+
+async function loadDomande(silent = false) {
+    if (!silent) _ricCheckLive();
+    currentView = 'domande'; showView('domande'); setActiveNav('nav-domande');
+    setBreadcrumb([{ label: 'Chiedi', active: true }]);
+    setHero('Chiedi a in3pida AI', 'Il form sa già farlo? Chiedi qui');
+    const el = document.getElementById('domande-container');
+    if (!silent) el.innerHTML = loadingHtml();
+
+    const a = await _ricAuthor();
+    const r1 = await _SB.from('mon_domande').select('*').eq('autore_email', a.email).order('created_at', { ascending: false }).limit(100);
+    if (r1.error) {
+        if (!silent) el.innerHTML = emptyHtml('Pagina non ancora attiva', 'Manca la tabella delle domande nel database (file security/domande-staff.sql).');
+        return;
+    }
+    const ids = r1.data.map(d => d.richiesta_id).filter(Boolean);
+    const r2 = ids.length ? await _SB.from('mon_richieste').select('id, stato, versione').in('id', ids) : { data: [] };
+    const ric = {}; (r2.data || []).forEach(r => { ric[r.id] = r; });
+    const sig = JSON.stringify([r1.data.map(d => [d.id, d.esito, d.richiesta_id]), r2.data]);
+    if (silent && sig === _domSig) return;
+    _domSig = sig;
+    renderDomande(r1.data, ric);
+}
+
+function renderDomande(list, ric) {
+    const el = document.getElementById('domande-container');
+    const draft = document.getElementById('dom-new-text')?.value || '';
+    const fmtTime = d => new Date(d).toLocaleString('it-IT', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+    const item = d => {
+        const e = DOM_ESITI[d.esito];
+        const r = d.richiesta_id ? ric[d.richiesta_id] : null;
+        const rs = r ? (RIC_STATI[r.stato] || { label: r.stato, cls: '' }) : null;
+        return `<div class="card dom-item">
+            <div class="dom-q"><strong>${esc(d.testo).replace(/\n/g, '<br>')}</strong><span class="dom-time">${fmtTime(d.created_at)}</span></div>
+            ${e ? `<div class="dom-a">
+                <span class="ric-pill ${e.cls}">${esc(e.label)}</span>
+                <div class="ric-msg-text">${esc(d.risposta || '').replace(/\n/g, '<br>')}</div>
+                ${d.esito === 'no' ? (d.richiesta_id
+                    ? `<div class="dom-dev">Richiesta di sviluppo inviata · <span class="ric-pill ${rs ? rs.cls : ''}">${esc(rs ? rs.label : 'Ricevuta')}</span>${r && r.versione && r.stato === 'fatta' ? ` · versione <strong>${esc(r.versione)}</strong>` : ''}</div>`
+                    : `<div class="dom-dev"><button class="btn-update dom-dev-btn" type="button" data-id="${d.id}">Invia richiesta di sviluppo</button></div>`) : ''}
+            </div>` : `<div class="dom-a dom-wait">In attesa di risposta…</div>`}
+        </div>`;
+    };
+    el.innerHTML = `
+    <div class="ric-layout">
+        <div class="ric-col">
+            <div class="card ric-new">
+                <div class="card-header"><span class="card-title">Fai una domanda</span></div>
+                <div class="ric-new-body">
+                    <label for="dom-new-text" class="ric-help">Chiedi se il form sa già fare una cosa e come si fa. Se oggi non si può, potrai inviare una richiesta di sviluppo con un clic.</label>
+                    <textarea id="dom-new-text" rows="4" placeholder="Es. I contatti del form newsletter possono entrare in automatico in Amelia?"></textarea>
+                    <div class="ric-actions"><span class="ric-speed" id="dom-speed">${_ricSpeedHtml()}</span><button class="btn-update" id="dom-send" type="button">Chiedi</button></div>
+                </div>
+            </div>
+        </div>
+        <div class="ric-col">
+            ${list.length ? list.map(item).join('') : `<div class="card"><div class="ric-empty">Le tue domande e le risposte compariranno qui.</div></div>`}
+        </div>
+    </div>`;
+    document.getElementById('dom-new-text').value = draft;
+    document.getElementById('dom-send').addEventListener('click', sendDomanda);
+    el.querySelectorAll('.dom-dev-btn').forEach(b => b.addEventListener('click', () => domandaASviluppo(Number(b.dataset.id), b)));
+}
+
+async function sendDomanda() {
+    const ta = document.getElementById('dom-new-text');
+    const testo = (ta.value || '').trim();
+    if (testo.length < 10) { if2Modal('Scrivi la domanda con qualche dettaglio in più.'); return; }
+    const btn = document.getElementById('dom-send'); btn.disabled = true; btn.textContent = 'Invio…';
+    const a = await _ricAuthor();
+    const { error } = await _SB.from('mon_domande').insert({ autore_email: a.email, autore_nome: a.nome, testo });
+    if (error) { btn.disabled = false; btn.textContent = 'Chiedi'; if2Modal('Invio non riuscito: ' + error.message); return; }
+    ta.value = ''; _domSig = '';
+    await loadDomande(true);
+}
+
+async function domandaASviluppo(id, btn) {
+    btn.disabled = true; btn.textContent = 'Invio…';
+    const { data, error } = await _SB.rpc('mon_domanda_a_sviluppo', { p_id: id });
+    if (error) { btn.disabled = false; btn.textContent = 'Invia richiesta di sviluppo'; if2Modal('Invio non riuscito: ' + error.message); return; }
+    if (data) _ricNotify(data);
+    _domSig = '';
+    await loadDomande(true);
 }

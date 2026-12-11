@@ -29,7 +29,7 @@ Deno.serve(async (req) => {
   const { id } = await req.json().catch(() => ({}));
   if (!id) return json({ error: 'id mancante' }, 400);
 
-  const { data: r } = await admin.from('mon_richieste').select('id, titolo, autore_email, autore_nome, stato, approvata, notificata_at').eq('id', id).single();
+  const { data: r } = await admin.from('mon_richieste').select('id, titolo, autore_email, autore_nome, stato, approvata, notificata_at, origine').eq('id', id).single();
   if (!r) return json({ error: 'non trovata' }, 404);
   if (r.approvata || r.notificata_at || r.stato === 'annullata') return json({ ok: true, skipped: true });
 
@@ -47,10 +47,11 @@ Deno.serve(async (req) => {
   const t1 = await tok(1), t0 = await tok(0);
   const base = 'https://monitoring.in3pida.it/approva.html';
   const link = (a: number) => `${base}?id=${r.id}&a=${a}&e=${exp}&k=${a ? t1 : t0}`;
+  const staff = r.origine === 'staff';
   const html = `
   <div style="font-family:Arial,sans-serif;max-width:560px;color:#181834">
     <p style="font-size:12px;color:#d82d6b;font-weight:bold;letter-spacing:.08em;text-transform:uppercase;margin:0 0 6px">in3pida AI</p>
-    <h2 style="margin:0 0 14px;font-size:20px">${esc(chi)} chiede una modifica</h2>
+    <h2 style="margin:0 0 14px;font-size:20px">${esc(chi)} chiede una modifica${staff ? ' <span style="font-size:13px;color:#7a7a96;font-weight:normal">(richiesta di sviluppo dello staff)</span>' : ''}</h2>
     <div style="background:#f4f4f8;border-left:4px solid #d82d6b;padding:14px 16px;border-radius:6px;font-size:14px;line-height:1.5;white-space:pre-wrap">${esc(testo)}</div>
     <p style="margin:22px 0">
       <a href="${link(1)}" style="background:#d82d6b;color:#fff;text-decoration:none;font-weight:bold;padding:12px 26px;border-radius:6px;display:inline-block">Approva</a>
@@ -77,6 +78,23 @@ Deno.serve(async (req) => {
       content: `${chi} chiede: ${testo}\n\nApprova: ${link(1)}\nRifiuta: ${link(0)}`,
       html,
     });
+    // richieste di sviluppo dello staff: avviso anche a Nikos, senza i link di approvazione
+    const cc = staff ? (Deno.env.get('NOTIFY_STAFF_CC') || 'nikos@in3pida.it') : '';
+    if (cc) {
+      await smtp.send({
+        from: `in3pida AI <${Deno.env.get('SMTP_USER')}>`,
+        to: cc,
+        subject: `in3pida AI — richiesta di sviluppo dello staff: ${r.titolo}`.slice(0, 150),
+        content: `${chi} chiede: ${testo}\n\nLa trovi in in3pida AI → Richieste di sviluppo dello staff: https://monitoring.in3pida.it`,
+        html: `<div style="font-family:Arial,sans-serif;max-width:560px;color:#181834">
+          <p style="font-size:12px;color:#d82d6b;font-weight:bold;letter-spacing:.08em;text-transform:uppercase;margin:0 0 6px">in3pida AI</p>
+          <h2 style="margin:0 0 14px;font-size:20px">${esc(chi)} chiede una modifica</h2>
+          <div style="background:#f4f4f8;border-left:4px solid #d82d6b;padding:14px 16px;border-radius:6px;font-size:14px;line-height:1.5;white-space:pre-wrap">${esc(testo)}</div>
+          <p style="margin:22px 0"><a href="https://monitoring.in3pida.it" style="background:#d82d6b;color:#fff;text-decoration:none;font-weight:bold;padding:12px 26px;border-radius:6px;display:inline-block">Apri in3pida AI</a></p>
+          <p style="font-size:12px;color:#7a7a96">Sezione "Richieste di sviluppo dello staff". Conversazione #${r.id}.</p>
+        </div>`,
+      });
+    }
     await smtp.close();
   } catch (_e) {
     // niente dettagli nella risposta: potrebbero contenere informazioni sul server di posta
