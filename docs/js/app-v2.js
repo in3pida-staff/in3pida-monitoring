@@ -341,6 +341,7 @@ function cached(key, ttlMs, fn) {
     _monCache[key] = { t: Date.now(), p };
     return p;
 }
+const _lastGood = {}; // ultimo risultato buono delle query aggregate (se il DB è lento non si ricade su query pesanti)
 function fetchSubmitEvents30() {
     return cached('ev30', 5 * 60000, async () => {
         // Veloce: il database riassume per sito e giorno (1 chiamata invece di ~13). Le righe vengono
@@ -352,32 +353,20 @@ function fetchSubmitEvents30() {
                 for (let i = 1; i < n; i++) out.push({ site_id, created_at: day + 'T12:00:00Z' });
                 out.push({ site_id, created_at: last });
             });
-            return out.sort((a, b) => a.created_at < b.created_at ? -1 : 1);
+            return (_lastGood.ev30 = out.sort((a, b) => a.created_at < b.created_at ? -1 : 1));
         }
-        const fromTs = new Date(Date.now() - 30 * 86400000).toISOString();
-        const base = () => _SBq.from('mon_events').select('site_id, created_at').eq('event_type','form_submitted').gte('created_at', fromTs).order('created_at',{ascending:true});
-        const { count } = await _SBq.from('mon_events').select('site_id', { count: 'exact', head: true }).eq('event_type','form_submitted').gte('created_at', fromTs);
-        const pages = Math.max(1, Math.ceil((count || 0) / 1000));
-        const res = await Promise.all(Array.from({ length: pages }, (_, i) => base().range(i * 1000, i * 1000 + 999)));
-        return res.flatMap(r => r.data || []);
+        // DB lento: niente ripiego pesante (scaricare tutte le righe peggiorava il carico). Tiene l'ultimo dato buono.
+        if (_lastGood.ev30) return _lastGood.ev30;
+        throw new Error('ev30 non disponibile'); // non salvato in cache: riprova al prossimo giro
     });
 }
 
 function fetchFormTraffic() { return cached('traffic', 10 * 60000, _fetchFormTraffic); }
 async function _fetchFormTraffic() {
     const fast = await _SB.rpc('mon_traffico_ultimo');
-    if (!fast.error && fast.data && typeof fast.data === 'object') return fast.data;
-    const fromTs = new Date(Date.now() - 30 * 3600000).toISOString();
-    const base = () => _SBq.from('mon_events').select('site_id, created_at, payload').eq('event_type', 'form_traffic').gte('created_at', fromTs).order('created_at', { ascending: false });
-    const { count } = await _SBq.from('mon_events').select('site_id', { count: 'exact', head: true }).eq('event_type', 'form_traffic').gte('created_at', fromTs);
-    const pages = Math.max(1, Math.ceil((count || 0) / 1000));
-    const res = await Promise.all(Array.from({ length: pages }, (_, i) => base().range(i * 1000, i * 1000 + 999)));
-    const latest = {};
-    res.flatMap(r => r.data || []).forEach(e => {
-        if (!latest[e.site_id] || e.created_at > latest[e.site_id].created_at) latest[e.site_id] = e;
-    });
-    const out = {}; Object.keys(latest).forEach(k => { out[k] = latest[k].payload || {}; });
-    return out;
+    if (!fast.error && fast.data && typeof fast.data === 'object') return (_lastGood.traffic = fast.data);
+    if (_lastGood.traffic) return _lastGood.traffic;
+    throw new Error('traffico non disponibile');
 }
 
 // Ritorna null (tutto ok), {level:'error', title, text} oppure {level:'quiet', title, text}
@@ -429,7 +418,7 @@ async function loadPlugins(silent = false) {
     const err = r1.error || r2.error;
     if (err) { el.innerHTML = `<div class="empty-state"><div class="empty-icon">⚠️</div><div class="empty-title">Errore Supabase</div><div class="empty-sub" style="color:red;font-size:12px;max-width:600px;margin:0 auto">${esc(err.message || JSON.stringify(err))}</div></div>`; return; }
     const sites = r1.data; const errStats = r2.data;
-    const eventsAll = await fetchSubmitEvents30().catch(() => []);
+    const eventsAll = await fetchSubmitEvents30().catch(() => null);
     updateLatestVersions(sites);
 
     const sitesWithErrors = new Set((errStats || [])
@@ -442,7 +431,7 @@ async function loadPlugins(silent = false) {
     (eventsAll || []).forEach(e => { (subsBySite[e.site_id] = subsBySite[e.site_id] || []).push(new Date(e.created_at).getTime()); });
     const traffic = await fetchFormTraffic().catch(() => ({}));
     const silentSites = new Set();
-    (sites || []).forEach(s => {
+    if (eventsAll) (sites || []).forEach(s => { // dati non letti → niente falsi "fermo"
         const v = silenceVerdict(s, subsBySite[s.site_id], traffic);
         if (v && v.level === 'error' && !silenceHidden(s.site_id)) silentSites.add(s.site_id);
     });
@@ -601,7 +590,7 @@ async function loadErrors(silent = false) {
     const [{ data: errStats }, { data: allSites }, { data: ev30 }] = await Promise.all([
         _SBq.from('mon_integration_stats').select('site_id, integration, error_message, created_at').eq('status','error').gte('created_at', yesterday.toISOString()).order('created_at',{ascending:false}),
         _SBq.from('mon_sites').select('*'),
-        fetchSubmitEvents30().then(data => ({ data })).catch(() => ({ data: [] })),
+        fetchSubmitEvents30().then(data => ({ data })).catch(() => ({ data: null })),
         loadErrMarks(),
     ]);
     const traffic = await fetchFormTraffic().catch(() => ({}));
@@ -622,7 +611,8 @@ async function loadErrors(silent = false) {
     const subsBySite = {};
     (ev30||[]).forEach(e => { (subsBySite[e.site_id] = subsBySite[e.site_id] || []).push(new Date(e.created_at).getTime()); });
     const verdicts = {};
-    (allSites||[]).forEach(s => { const v = silenceVerdict(s, subsBySite[s.site_id], traffic); if (v) verdicts[s.site_id] = v; });
+    // dati richieste non letti (DB lento) → nessun verdetto di silenzio, per non dare falsi allarmi
+    if (ev30) (allSites||[]).forEach(s => { const v = silenceVerdict(s, subsBySite[s.site_id], traffic); if (v) verdicts[s.site_id] = v; });
     const silentSites = (allSites||[]).filter(s => verdicts[s.site_id]?.level === 'error' && !silenceHidden(s.site_id));
     // problemi ancora aperti per sito (li usa "Rifai controllo" per dire se è davvero tutto a posto)
     _errOpen = {};
@@ -790,7 +780,8 @@ async function loadSites(pluginName, silent = false) {
     let lastEvents = [], recentStats = [];
     if (siteIds.length > 0) {
         const [le, rs] = await Promise.all([
-            _SBq.from('mon_events').select('site_id, created_at').in('site_id', siteIds).eq('event_type','form_submitted').order('created_at',{ascending:false}),
+            // ultima richiesta per sito: 1 query aggregata (prima scaricava tutte le righe form_submitted)
+            _SBq.rpc('mon_ultima_richiesta').then(r => ({ data: Object.entries((!r.error && r.data) ? (_lastGood.lastReq = r.data) : (_lastGood.lastReq || {})).map(([site_id, created_at]) => ({ site_id, created_at })) }), () => ({ data: [] })),
             _SBq.from('mon_integration_stats').select('site_id, integration, status, error_message, created_at').in('site_id', siteIds).gte('created_at', yesterday.toISOString()).order('created_at',{ascending:false})
         ]);
         lastEvents = le.data || [];
@@ -802,15 +793,10 @@ async function loadSites(pluginName, silent = false) {
     if (siteIds.length > 0) {
         // UNA sola query aggregata (prima: 1 count per sito in parallelo → DB saturo, 10-11/12/2026)
         let tot = null;
-        try { const r = await _SBq.rpc('mon_totali_richieste'); if (!r.error && r.data) tot = r.data; } catch (e) {}
-        if (tot) {
-            siteIds.forEach(id => { totalReqMap[id] = Number(tot[id]) || 0; });
-        } else {
-            const counts = await Promise.all(siteIds.map(id =>
-                _SBq.from('mon_events').select('*', { count: 'exact', head: true }).eq('site_id', id).eq('event_type', 'form_submitted')
-            ));
-            siteIds.forEach((id, i) => { totalReqMap[id] = (counts[i] && counts[i].count) || 0; });
-        }
+        try { const r = await _SBq.rpc('mon_totali_richieste'); if (!r.error && r.data) tot = _lastGood.tot = r.data; } catch (e) {}
+        if (!tot) tot = _lastGood.tot;
+        // Niente ripiego sui 116 conteggi: se il DB è lento peggiorerebbe tutto. Al prossimo aggiornamento riprova.
+        if (tot) siteIds.forEach(id => { totalReqMap[id] = Number(tot[id]) || 0; });
     }
 
     const lastReqMap = {};
