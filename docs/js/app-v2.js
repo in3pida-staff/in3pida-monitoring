@@ -80,6 +80,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     loadPlugins();
     updateErrorBadge();
     setInterval(refresh, 60000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); }); // torna in primo piano → aggiorna subito
 
     document.getElementById('nav-home').addEventListener('click', loadPlugins);
     document.getElementById('nav-plugin').addEventListener('click', loadPlugins);
@@ -313,6 +314,7 @@ function setActiveNav(id) {
     const el = document.getElementById(id); if (el) el.classList.add('active');
 }
 async function refresh() {
+    if (document.hidden) return; // scheda in secondo piano: niente carico inutile sul DB
     await loadLatest();
     updateErrorBadge();
     if      (currentView === 'plugins')              loadPlugins(true);
@@ -798,10 +800,17 @@ async function loadSites(pluginName, silent = false) {
     // Totale richieste (form_submitted) per sito — conteggio esatto (head:true = solo il numero, non scarica le righe).
     const totalReqMap = {};
     if (siteIds.length > 0) {
-        const counts = await Promise.all(siteIds.map(id =>
-            _SBq.from('mon_events').select('*', { count: 'exact', head: true }).eq('site_id', id).eq('event_type', 'form_submitted')
-        ));
-        siteIds.forEach((id, i) => { totalReqMap[id] = (counts[i] && counts[i].count) || 0; });
+        // UNA sola query aggregata (prima: 1 count per sito in parallelo → DB saturo, 10-11/12/2026)
+        let tot = null;
+        try { const r = await _SBq.rpc('mon_totali_richieste'); if (!r.error && r.data) tot = r.data; } catch (e) {}
+        if (tot) {
+            siteIds.forEach(id => { totalReqMap[id] = Number(tot[id]) || 0; });
+        } else {
+            const counts = await Promise.all(siteIds.map(id =>
+                _SBq.from('mon_events').select('*', { count: 'exact', head: true }).eq('site_id', id).eq('event_type', 'form_submitted')
+            ));
+            siteIds.forEach((id, i) => { totalReqMap[id] = (counts[i] && counts[i].count) || 0; });
+        }
     }
 
     const lastReqMap = {};
