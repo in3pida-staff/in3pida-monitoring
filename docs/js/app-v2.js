@@ -408,7 +408,8 @@ async function loadPlugins(silent = false) {
 
     const [r1, r2] = await Promise.all([
         _SBq.from('mon_sites').select('plugin_name, site_id, site_name, last_heartbeat, plugin_version'),
-        _SBq.from('mon_integration_stats').select('site_id, integration, error_message').eq('status', 'error').gte('created_at', yesterday.toISOString()),
+        _SBq.from('mon_integration_stats').select('site_id, integration, error_message, created_at').eq('status', 'error').gte('created_at', yesterday.toISOString()),
+        loadErrMarks(),
     ]);
     const err = r1.error || r2.error;
     if (err) { el.innerHTML = `<div class="empty-state"><div class="empty-icon">⚠️</div><div class="empty-title">Errore Supabase</div><div class="empty-sub" style="color:red;font-size:12px;max-width:600px;margin:0 auto">${esc(err.message || JSON.stringify(err))}</div></div>`; return; }
@@ -418,6 +419,7 @@ async function loadPlugins(silent = false) {
 
     const sitesWithErrors = new Set((errStats || [])
         .filter(e => normalizeRecord({ status:'error', integration:e.integration, error_message:e.error_message }).status === 'error')
+        .filter(e => !errHidden(e.site_id, e.integration, e.error_message, e.created_at))
         .map(e => e.site_id));
     // Siti "FERMI": online ma senza richieste da > 24h pur avendone storico (background morto, come Golf 23/06).
     // È un PROBLEMA da segnalare anche se non c'è un errore registrato (lì non arriva proprio nulla).
@@ -427,7 +429,7 @@ async function loadPlugins(silent = false) {
     const silentSites = new Set();
     (sites || []).forEach(s => {
         const v = silenceVerdict(s, subsBySite[s.site_id], traffic);
-        if (v && v.level === 'error') silentSites.add(s.site_id);
+        if (v && v.level === 'error' && !silenceHidden(s.site_id)) silentSites.add(s.site_id);
     });
     const problemSites = new Set([...sitesWithErrors, ...silentSites]);
     const plugins = {};
@@ -533,7 +535,6 @@ async function loadPlugins(silent = false) {
 }
 
 function pluginCardHtml(p) {
-    const pills = Object.entries(p.versions||{}).map(([v,c]) => `<span class="version-pill">v${esc(v)}${c>1?' ×'+c:''}</span>`).join('') || '<span class="version-pill">—</span>';
     const problemBadge = p.errors > 0
         ? `<span class="plugin-problem-badge err">⚠ ${p.errors} ${p.errors === 1 ? 'sito con problema' : 'siti con problemi'}</span>`
         : p.inactive > 0
@@ -542,7 +543,6 @@ function pluginCardHtml(p) {
     return `<div class="plugin-card ${esc(p.status)}" data-name="${esc(p.name)}">
         <div class="plugin-card-left">
             <div class="plugin-card-top">${dot(p.status,true)}<div class="plugin-card-name">${esc(displayName(p.name))}</div>${problemBadge}</div>
-            <div class="plugin-card-versions">${pills}</div>
         </div>
         <div class="plugin-card-right">
             <div class="plugin-stat"><div class="plugin-stat-num">${p.total}</div><div class="plugin-stat-label">Siti installati</div></div>
@@ -559,13 +559,14 @@ async function updateErrorBadge() {
     if (!badge) return;
     try {
         const yesterday = new Date(Date.now() - 86400000);
-        const { data } = await _SBq.from('mon_integration_stats')
-            .select('site_id, integration, error_message')
-            .eq('status','error').gte('created_at', yesterday.toISOString());
+        const [{ data }] = await Promise.all([_SBq.from('mon_integration_stats')
+            .select('site_id, integration, error_message, created_at')
+            .eq('status','error').gte('created_at', yesterday.toISOString()), loadErrMarks()]);
         // siti distinti con errore VERO (esclude CRM senza messaggio = esterno, e timeout CRM/duplicati declassati)
         const sitesInError = new Set((data||[])
             .filter(e => isValidRecord({ status:'error', error_message:e.error_message }, e.integration))
             .filter(e => normalizeRecord({ status:'error', integration:e.integration, error_message:e.error_message }).status === 'error')
+            .filter(e => !errHidden(e.site_id, e.integration, e.error_message, e.created_at))
             .map(e => e.site_id));
         const n = sitesInError.size;
         if (n > 0) { badge.textContent = n; badge.style.display = ''; }
@@ -585,15 +586,18 @@ async function loadErrors(silent = false) {
     const [{ data: errStats }, { data: allSites }, { data: ev30 }] = await Promise.all([
         _SBq.from('mon_integration_stats').select('site_id, integration, error_message, created_at').eq('status','error').gte('created_at', yesterday.toISOString()).order('created_at',{ascending:false}),
         _SBq.from('mon_sites').select('*'),
-        fetchSubmitEvents30().then(data => ({ data })).catch(() => ({ data: [] }))
+        fetchSubmitEvents30().then(data => ({ data })).catch(() => ({ data: [] })),
+        loadErrMarks(),
     ]);
     const traffic = await fetchFormTraffic().catch(() => ({}));
     const siteMap = {}; (allSites||[]).forEach(s => { siteMap[s.site_id] = s; });
+    _errSiteMap = siteMap;
     const bysite = {};
     (errStats||[]).forEach(e => {
         // Scarta ciò che non è un errore reale: timeout CRM (cURL 28) e duplicati vengono declassati da normalizeRecord
         const n = normalizeRecord({ status:'error', integration:e.integration, error_message:e.error_message });
         if (n.status !== 'error') return;
+        if (errHidden(e.site_id, e.integration, e.error_message, e.created_at)) return;
         if (!bysite[e.site_id]) bysite[e.site_id]={site:siteMap[e.site_id],errors:[]};
         bysite[e.site_id].errors.push(e);
     });
@@ -604,23 +608,53 @@ async function loadErrors(silent = false) {
     (ev30||[]).forEach(e => { (subsBySite[e.site_id] = subsBySite[e.site_id] || []).push(new Date(e.created_at).getTime()); });
     const verdicts = {};
     (allSites||[]).forEach(s => { const v = silenceVerdict(s, subsBySite[s.site_id], traffic); if (v) verdicts[s.site_id] = v; });
-    const silentSites = (allSites||[]).filter(s => verdicts[s.site_id]?.level === 'error');
+    const silentSites = (allSites||[]).filter(s => verdicts[s.site_id]?.level === 'error' && !silenceHidden(s.site_id));
 
-    if (data.length === 0 && silentSites.length === 0) {
-        el.innerHTML = `<button class="btn-back" id="back-err">← Torna alla home</button>` + emptyHtml('Nessun errore nelle ultime 24h','Tutto funziona correttamente.');
-        document.getElementById('back-err').addEventListener('click', loadPlugins); return;
+    const nSist = _errMarks.filter(m => m.tipo === 'sistemato').length, nArch = _errMarks.filter(m => m.tipo === 'archiviato').length;
+    const tabsHtml = `<div class="card err-tabs-card"><div class="card-header ric-tabs">
+        <button type="button" class="ric-tab${_errTab === 'aperti' ? ' active' : ''}" data-tab="aperti">Da sistemare (${data.length + silentSites.length})</button>
+        <button type="button" class="ric-tab${_errTab === 'sistemato' ? ' active' : ''}" data-tab="sistemato">Sistemati (${nSist})</button>
+        <button type="button" class="ric-tab${_errTab === 'archiviato' ? ' active' : ''}" data-tab="archiviato">Archiviati (${nArch})</button>
+    </div></div>`;
+    const bindCommon = () => {
+        document.getElementById('back-err').addEventListener('click', loadPlugins);
+        el.querySelectorAll('.err-tabs-card .ric-tab').forEach(b => b.addEventListener('click', () => { _errTab = b.dataset.tab; loadErrors(true); }));
+        el.querySelectorAll('.btn-detail').forEach(btn => btn.addEventListener('click', () => loadSiteDetail(btn.dataset.site)));
+        el.querySelectorAll('.err-act').forEach(b => b.addEventListener('click', () => errAction(b)));
+    };
+    if (_errTab !== 'aperti') {
+        const marks = _errMarks.filter(m => m.tipo === _errTab);
+        el.innerHTML = `<button class="btn-back" id="back-err">← Torna alla home</button>${tabsHtml}` + (marks.length ? marks.map(m => {
+            const s = siteMap[m.site_id];
+            const what = m.tipo === 'sistemato' ? 'Errori fino al ' + fmtErrTime(m.fino_a) : errKeyLabel(m.chiave);
+            return `<div class="card" style="margin-bottom:12px"><div class="card-header">
+                <div><span class="card-title">${esc(s?.site_name || m.site_id)}</span><span style="font-size:12px;color:var(--grey);margin-left:10px">${esc(what)}</span>
+                <div class="err-by">${m.tipo === 'sistemato' ? 'Sistemato' : 'Archiviato'} da ${esc(m.autore_nome || String(m.autore_email).split('@')[0])} il ${fmtErrTime(m.created_at)}</div></div>
+                <button class="btn-ping err-act" data-act="ripristina" data-id="${m.id}">Ripristina</button>
+            </div></div>`;
+        }).join('') : emptyHtml(_errTab === 'sistemato' ? 'Nessun errore segnato come sistemato' : 'Nessun errore archiviato', ''));
+        bindCommon(); return;
     }
+    if (data.length === 0 && silentSites.length === 0) {
+        el.innerHTML = `<button class="btn-back" id="back-err">← Torna alla home</button>${tabsHtml}` + emptyHtml('Nessun errore da sistemare','Tutto funziona correttamente.');
+        bindCommon(); return;
+    }
+    const errBtns = (siteId, keys) => `<span class="err-btns">
+        <button class="btn-ping err-act" data-act="ricontrolla" data-site="${esc(siteId)}" data-keys="${esc(JSON.stringify(keys))}">Rifai controllo</button>
+        <button class="btn-update err-act" data-act="sistemato" data-site="${esc(siteId)}" data-keys="${esc(JSON.stringify(keys))}">Sistemato</button>
+        <button class="btn-ping err-act" data-act="archivia" data-site="${esc(siteId)}" data-keys="${esc(JSON.stringify(keys))}">Archivia</button>
+        <button class="btn-detail" data-site="${esc(siteId)}">Vedi dettaglio →</button></span>`;
     const silentHtml = silentSites.map(s => {
         const vd = verdicts[s.site_id];
         return `<div class="card" style="margin-bottom:16px;border-left:4px solid #d82d6b">
             <div class="card-header">
                 <div><span class="card-title">${esc(s.site_name||s.site_id)}</span><span style="font-size:12px;color:var(--grey);margin-left:10px">${esc(s.site_url||'')}</span></div>
-                <button class="btn-detail" data-site="${esc(s.site_id)}">Vedi dettaglio →</button>
+                ${errBtns(s.site_id, ['silenzio'])}
             </div>
             <div style="padding:4px 0"><div class="log-item"><span class="log-level error">fermo</span><span class="log-message"><strong>${esc(vd.title)}</strong> — ${esc(vd.text)}</span><span class="log-time">silenzio</span></div></div>
         </div>`;
     }).join('');
-    el.innerHTML = `<button class="btn-back" id="back-err">← Torna alla home</button>
+    el.innerHTML = `<button class="btn-back" id="back-err">← Torna alla home</button>${tabsHtml}
     ${silentHtml}
     ${data.map(item => {
         const s = item.site; const eg = {};
@@ -628,13 +662,87 @@ async function loadErrors(silent = false) {
         return `<div class="card" style="margin-bottom:16px">
             <div class="card-header">
                 <div><span class="card-title">${esc(s?.site_name||s?.site_id)}</span><span style="font-size:12px;color:var(--grey);margin-left:10px">${esc(s?.site_url||'')}</span></div>
-                <button class="btn-detail" data-site="${esc(s?.site_id)}">Vedi dettaglio →</button>
+                ${errBtns(item.errors[0].site_id, Object.keys(eg).map(k => k.replace('\x00', '|')))}
             </div>
             <div style="padding:4px 0">${Object.entries(eg).map(([k,cnt]) => { const sep=k.indexOf('\x00'); const integ=k.substring(0,sep); const msg=k.substring(sep+1); const il={supabase:'Salvataggio DB',crm:'CRM',amelia:'Amelia'}[integ]||integ; return `<div class="log-item"><span class="log-level error">errore</span><span class="log-message"><strong>${esc(il)}</strong> — ${esc(msg||'Errore sconosciuto')}</span><span class="log-time">${cnt}× nelle ultime 24h</span></div>`; }).join('')}</div>
         </div>`;
     }).join('')}`;
-    document.getElementById('back-err').addEventListener('click', loadPlugins);
-    el.querySelectorAll('.btn-detail').forEach(btn => btn.addEventListener('click', () => loadSiteDetail(btn.dataset.site)));
+    bindCommon();
+}
+
+// ─── ERRORI: SISTEMATO / ARCHIVIA / RIFAI CONTROLLO ──────────────────────────
+// sistemato = nasconde gli errori del sito fino a quel momento (uno nuovo ricompare);
+// archiviato = nasconde per sempre quel tipo di errore del sito. Tabella mon_errori_stato, vale per tutti.
+let _errMarks = [];
+let _errTab = 'aperti';
+let _errSiteMap = {};
+async function loadErrMarks() {
+    const { data, error } = await _SB.from('mon_errori_stato').select('*').eq('attivo', true).order('created_at', { ascending: false }).limit(500);
+    _errMarks = error ? [] : (data || []);
+    return _errMarks;
+}
+function errHidden(siteId, integ, msg, createdAt) {
+    const key = integ + '|' + (msg || '');
+    return _errMarks.some(m => m.site_id === siteId && (
+        (m.tipo === 'archiviato' && m.chiave === key) ||
+        (m.tipo === 'sistemato' && createdAt && new Date(createdAt) <= new Date(m.fino_a))));
+}
+// "fermo" segnato come sistemato: nascosto per 24 ore, poi se il sito è ancora fermo ricompare
+function silenceHidden(siteId) {
+    return _errMarks.some(m => m.site_id === siteId && (
+        (m.tipo === 'archiviato' && m.chiave === 'silenzio') ||
+        (m.tipo === 'sistemato' && Date.now() - new Date(m.fino_a).getTime() < 86400000)));
+}
+function errKeyLabel(k) {
+    if (k === 'silenzio') return 'Sito fermo (nessuna richiesta)';
+    const i = String(k || '').indexOf('|');
+    const integ = i < 0 ? k : k.slice(0, i), msg = i < 0 ? '' : k.slice(i + 1);
+    return ({ supabase: 'Salvataggio DB', crm: 'CRM', amelia: 'Amelia' }[integ] || integ) + (msg ? ' — ' + msg : '');
+}
+function fmtErrTime(d) { return new Date(d).toLocaleString('it-IT', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }); }
+
+async function errAction(b) {
+    const act = b.dataset.act;
+    if (act === 'ripristina') {
+        b.disabled = true;
+        const { error } = await _SB.from('mon_errori_stato').update({ attivo: false }).eq('id', Number(b.dataset.id));
+        if (error) { b.disabled = false; if2Modal('Operazione non riuscita: ' + error.message); return; }
+        await loadErrors(true); updateErrorBadge(); return;
+    }
+    const siteId = b.dataset.site;
+    const keys = JSON.parse(b.dataset.keys || '[]');
+    const a = await _ricAuthor();
+    if (act === 'sistemato' || act === 'archivia') {
+        b.disabled = true;
+        const rows = act === 'sistemato'
+            ? [{ site_id: siteId, tipo: 'sistemato', chiave: null, autore_email: a.email, autore_nome: a.nome }]
+            : keys.map(k => ({ site_id: siteId, tipo: 'archiviato', chiave: k, autore_email: a.email, autore_nome: a.nome }));
+        const { error } = await _SB.from('mon_errori_stato').insert(rows);
+        if (error) { b.disabled = false; if2Modal('Operazione non riuscita: ' + error.message); return; }
+        await loadErrors(true); updateErrorBadge(); return;
+    }
+    if (act === 'ricontrolla') {
+        const s = _errSiteMap[siteId] || {};
+        b.disabled = true; b.textContent = 'Controllo…';
+        const lines = [];
+        try {
+            const r = await pingLive(s.site_url, s.api_key);
+            lines.push(r.reachable ? `✓ Il sito risponde (plugin ${r.plugin_version || '?'})` : `✗ Il sito non risponde (codice ${r.status})`);
+        } catch (e) { lines.push('✗ Il sito non risponde (connessione non riuscita)'); }
+        if (keys.some(k => k.startsWith('supabase|')) && s.api_key) {
+            try {
+                const fd = new FormData();
+                fd.append('api_key', s.api_key); fd.append('days', '7'); fd.append('force', '1');
+                const resp = await fetch(siteBase(s.site_url) + '/wp-json/if2/v1/retry-supabase', { method: 'POST', body: fd });
+                const j = await resp.json();
+                lines.push(j.error ? `✗ Rinvio al database: ${j.error}` : `Rinvio al database: ✓ ${j.ok || 0} entrate, ✗ ${j.fail || 0} ancora fallite`);
+            } catch (e) { lines.push('✗ Rinvio al database non riuscito'); }
+        }
+        if (keys.some(k => k.startsWith('crm|') || k.startsWith('amelia|'))) lines.push('Le richieste vecchie al CRM o ad Amelia non si possono rinviare da qui.');
+        b.disabled = false; b.textContent = 'Rifai controllo';
+        await loadErrors(true); updateErrorBadge();
+        if2Modal((s.site_name || siteId) + '\n\n' + lines.join('\n'));
+    }
 }
 
 // ─── VIEW: SITI ───────────────────────────────────────────────────────────────
