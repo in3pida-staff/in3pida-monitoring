@@ -622,6 +622,14 @@ async function loadErrors(silent = false) {
     const verdicts = {};
     (allSites||[]).forEach(s => { const v = silenceVerdict(s, subsBySite[s.site_id], traffic); if (v) verdicts[s.site_id] = v; });
     const silentSites = (allSites||[]).filter(s => verdicts[s.site_id]?.level === 'error' && !silenceHidden(s.site_id));
+    // problemi ancora aperti per sito (li usa "Rifai controllo" per dire se è davvero tutto a posto)
+    _errOpen = {};
+    silentSites.forEach(s => { (_errOpen[s.site_id] = _errOpen[s.site_id] || []).push(verdicts[s.site_id].title + ' — ' + verdicts[s.site_id].text); });
+    data.forEach(it => (it.errors || []).forEach(e => {
+        const t = errKeyLabel(e.integration + '|' + (e.error_message || ''));
+        const arr = (_errOpen[e.site_id] = _errOpen[e.site_id] || []);
+        if (!arr.includes(t)) arr.push(t);
+    }));
 
     const nSist = _errMarks.filter(m => m.tipo === 'sistemato').length, nArch = _errMarks.filter(m => m.tipo === 'archiviato').length;
     const tabsHtml = `<div class="card err-tabs-card"><div class="card-header ric-tabs">
@@ -689,6 +697,7 @@ async function loadErrors(silent = false) {
 let _errMarks = [];
 let _errTab = 'aperti';
 let _errSiteMap = {};
+let _errOpen = {};
 async function loadErrMarks() {
     const { data, error } = await _SB.from('mon_errori_stato').select('*').eq('attivo', true).order('created_at', { ascending: false }).limit(500);
     _errMarks = error ? [] : (data || []);
@@ -740,8 +749,8 @@ async function errAction(b) {
         const lines = [];
         try {
             const r = await pingLive(s.site_url, s.api_key);
-            lines.push(r.reachable ? `✓ Il sito risponde (plugin ${r.plugin_version || '?'})` : `✗ Il sito non risponde (codice ${r.status})`);
-        } catch (e) { lines.push('✗ Il sito non risponde (connessione non riuscita)'); }
+            lines.push(r.reachable ? `Il sito è acceso (plugin ${r.plugin_version || '?'}).` : `✗ Il sito non risponde (codice ${r.status}).`);
+        } catch (e) { lines.push('✗ Il sito non risponde (connessione non riuscita).'); }
         if (keys.some(k => k.startsWith('supabase|')) && s.api_key) {
             try {
                 const fd = new FormData();
@@ -754,7 +763,11 @@ async function errAction(b) {
         if (keys.some(k => k.startsWith('crm|') || k.startsWith('amelia|'))) lines.push('Le richieste vecchie al CRM o ad Amelia non si possono rinviare da qui.');
         b.disabled = false; b.textContent = 'Rifai controllo';
         await loadErrors(true); updateErrorBadge();
-        if2Modal((s.site_name || siteId) + '\n\n' + lines.join('\n'));
+        const open = _errOpen[siteId] || [];
+        const verdict = open.length
+            ? '⚠ NON È RISOLTO. Il problema resta:\n' + open.map(t => '• ' + t).join('\n') + '\n\nCosa fare: fai una richiesta di prova dal form del sito e controlla che arrivi. Se il problema è sistemato, premi "Sistemato".'
+            : '✓ TUTTO A POSTO: nessun errore aperto su questo sito.';
+        if2Modal((s.site_name || siteId) + '\n\n' + verdict + '\n\n' + lines.join('\n'));
     }
 }
 
