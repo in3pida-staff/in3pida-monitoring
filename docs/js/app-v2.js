@@ -375,19 +375,23 @@ function silenceVerdict(site, submits30 /* array di timestamp ms */, traffic) {
     const online = site.last_heartbeat && (now - new Date(site.last_heartbeat).getTime()) < 25 * 3600000;
     if (!online || !submits30 || !submits30.length) return null;
     const lastMon = Math.max(...submits30);
-    const silence = now - lastMon;
+    const t = traffic && traffic[site.site_id];
+    const lastLocal = (t && t.last_submit_at) ? new Date(t.last_submit_at).getTime() : 0;
+    // Richiesta arrivata al sito ma non al monitoring da più di 24h e nessuna dopo = dato perso una volta
+    // (es. DB monitoring intasato 10-11/12): si conta come ricevuta, niente allarme "ferme" fisso per giorni.
+    const lastAny = (lastLocal && now - lastLocal >= 24 * 3600000) ? Math.max(lastMon, lastLocal) : lastMon;
+    const silence = now - lastAny;
     if (silence <= 24 * 3600000) return null;
     const fmtAgo = ms => { const h = Math.floor(ms / 3600000); return h >= 48 ? Math.floor(h / 24) + ' giorni' : h + 'h'; };
     const ago = fmtAgo(silence);
-    const t = traffic && traffic[site.site_id];
     if (t) {
-        const lastLocal = t.last_submit_at ? new Date(t.last_submit_at).getTime() : 0;
-        if (lastLocal && lastLocal > lastMon + 2 * 3600000)
+        if (lastLocal && lastLocal > lastMon + 2 * 3600000 && now - lastLocal < 24 * 3600000)
             return { level: 'error', title: 'Richieste ferme nel sito', text: `le richieste arrivano al sito (ultima ${fmtAgo(now - lastLocal)} fa) ma non al monitoring: integrazioni ferme` };
         const v = Number(t.views_since_last_submit) || 0;
-        const rate = (Number(t.views_30d) >= 50 && Number(t.submits_30d) >= 3) ? Number(t.submits_30d) / Number(t.views_30d) : null;
+        // Tasso affidabile solo con abbastanza visite (siti piccoli = falsi allarmi): almeno 200 visite e 10 richieste nei 30gg
+        const rate = (Number(t.views_30d) >= 200 && Number(t.submits_30d) >= 10) ? Number(t.submits_30d) / Number(t.views_30d) : null;
         const expected = rate ? v * rate : v / 50;
-        if (expected >= 4)
+        if (expected >= 6)
             return { level: 'error', title: 'Form visto ma nessuna richiesta', text: `il form è stato visto ${v} volte dall'ultima richiesta (${ago} fa) senza nessun invio${rate ? `; di solito ne arriverebbero circa ${Math.round(expected)}` : ''}` };
         return { level: 'quiet', title: v < 10 ? 'Nessuna visita al form' : 'Poche visite al form', text: `nessuna richiesta da ${ago}, ma il form è stato visto solo ${v} volte: probabilmente campagne spente o poco traffico` };
     }
