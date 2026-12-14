@@ -27,6 +27,10 @@ const normalizeRecord = s => {
     if (s.integration === 'crm' && (m.includes('timed out') || m.includes('curl error 28') || m.includes('operation timed out'))) {
         return {...s, status:'skipped'};
     }
+    // Salvataggio DB: un timeout isolato (cURL 28) viene rinviato da solo dal plugin dopo 10 min → non è un errore reale
+    if (s.integration === 'supabase' && (m.includes('curl error 28') || m.includes('timed out'))) {
+        return {...s, status:'skipped'};
+    }
     return s;
 };
 const isValidRecord = (s, integ) => integ !== 'crm' || s.status !== 'error' || s.error_message;
