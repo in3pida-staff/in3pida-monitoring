@@ -694,13 +694,22 @@ let _errMarks = [];
 let _errTab = 'aperti';
 let _errSiteMap = {};
 let _errOpen = {};
+let _retryOk = {}; // site_id → [ms] rinvii DB riusciti (plugin ≥ 2.2.448 manda status ok + 'retry_ok')
 async function loadErrMarks() {
-    const { data, error } = await _SB.from('mon_errori_stato').select('*').eq('attivo', true).order('created_at', { ascending: false }).limit(500);
+    const since = new Date(Date.now() - 2 * 86400000).toISOString();
+    const [{ data, error }, ro] = await Promise.all([
+        _SB.from('mon_errori_stato').select('*').eq('attivo', true).order('created_at', { ascending: false }).limit(500),
+        _SB.from('mon_integration_stats').select('site_id, created_at').eq('integration', 'supabase').eq('error_message', 'retry_ok').gte('created_at', since).limit(1000)
+    ]);
     _errMarks = error ? [] : (data || []);
+    _retryOk = {};
+    ((ro && ro.data) || []).forEach(r => { (_retryOk[r.site_id] = _retryOk[r.site_id] || []).push(new Date(r.created_at).getTime()); });
     return _errMarks;
 }
 function errHidden(siteId, integ, msg, createdAt) {
     const key = integ + '|' + (msg || '');
+    // Errore DB poi rinviato con successo dal plugin → non è più un problema
+    if (integ === 'supabase' && createdAt && (_retryOk[siteId] || []).some(t => t > new Date(createdAt).getTime())) return true;
     return _errMarks.some(m => m.site_id === siteId && (
         (m.tipo === 'archiviato' && m.chiave === key) ||
         (m.tipo === 'sistemato' && createdAt && new Date(createdAt) <= new Date(m.fino_a))));
